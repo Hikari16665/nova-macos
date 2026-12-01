@@ -251,6 +251,9 @@ final class SquirrelInputController: IMKInputController {
     for (name, value) in NovaOptions.all where rimeAPI.get_option(session, name) != value {
       rimeAPI.set_option(session, name, value)
     }
+    for (name, value) in NovaOptions.properties where rimeProperty(name) != value {
+      rimeAPI.set_property(session, name, value)
+    }
     updateInlineCandidate()
   }
 

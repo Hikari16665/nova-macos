@@ -12,19 +12,14 @@ enum NovaAux {
   private static let schemeKey = "NovaAux"
   private static let stampKey = "NovaAuxStamp"
 
-  // 方案名、面板上的名字、生成文件头里的名字。
-  static let schemes: [(id: String, name: String, label: String)] = [
-    ("zrm", "自然码形码", "自然码"),
-    ("flypy", "小鹤形码", "小鹤"),
-    ("moqi", "墨奇码", "墨奇")
-  ]
+  /// 自然码形码：app 里预编译的词库就是它，选它时不用生成。可选的辅助码都是插件，见 NovaAuxDict.swift 的 schemes。
+  static let native = "aux-zrm"
 
+  /// 辅助码插件的 id（老版本存的 zrm、flypy、moqi 由 NovaPluginMigration 换成 aux-…）。
   static var scheme: String {
-    get { UserDefaults.standard.string(forKey: schemeKey) ?? "zrm" }
+    get { UserDefaults.standard.string(forKey: schemeKey) ?? native }
     set { UserDefaults.standard.set(newValue, forKey: schemeKey) }
   }
-
-  static var name: String { schemes.first { $0.id == scheme }?.name ?? "自然码形码" }
 
   static var dataDir: URL { Bundle.main.sharedSupportURL!.appendingPathComponent("nova_aux") }
 
@@ -43,7 +38,7 @@ enum NovaAux {
   }
 
   // 用的不是自然码，而 app 升级后词条表变了：用户目录里的词表过时了，要重新生成。
-  static var needsRebuild: Bool { scheme != "zrm" && stamp != baseStamp }
+  static var needsRebuild: Bool { scheme != native && stamp != baseStamp }
 
   // MARK: 生成词库
 

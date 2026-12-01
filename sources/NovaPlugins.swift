@@ -1,0 +1,603 @@
+//
+//  NovaPlugins.swift
+//  Squirrel
+//
+//  插件（docs/plugins.md）：读 manifest、校验、列出、导入、删除。插件只是数据：双拼方案（keys.tsv）、
+//  辅助码（aux.tsv）。内置插件在 SharedSupport/plugins/<id>/，用户插件在用户目录的 plugins/<id>/，
+//  id 相同时用户的优先。
+//
+//  校验规则和 scripts/novaplugin.py 一样（nova-plugins 仓库的 CI 用那个），改一边要改另一边。
+//  只用 Foundation，可以单独编译测试：swiftc sources/NovaPlugins.swift <测试 main.swift>。
+//  路径由调用方给（NovaPluginStore，在 NovaPluginsView.swift），这里不碰 app 的单例。
+//
+
+import CommonCrypto
+import Foundation
+
+// MARK: - manifest.yaml
+
+/// manifest.yaml 只用 YAML 的一个子集：顶层「键: 值」，值可以是标量、[a, b] 或 {a: b}；
+/// 「键:」后面没有值时，下一层缩进两个空格，是「名: 值」的映射或「- 项」的列表。# 后面是注释。
+struct NovaManifest {
+  var scalars = [String: String]()
+  var lists = [String: [String]]()
+  var maps = [String: [String: String]]()
+  var keys = [String]()
+
+  subscript(_ key: String) -> String? { scalars[key] }
+
+  private static func stripComment(_ line: String) -> String {
+    var out = ""
+    var quote: Character?
+    var previous: Character = " "
+    for c in line {
+      if let q = quote {
+        if c == q { quote = nil }
+      } else if c == "\"" || c == "'" {
+        quote = c
+      } else if c == "#" && (previous == " " || previous == "\t") {
+        break
+      }
+      out.append(c)
+      previous = c
+    }
+    while let last = out.last, last == " " || last == "\t" { out.removeLast() }
+    return out
+  }
+
+  private static func scalar(_ s: Substring) -> String {
+    let t = s.trimmingCharacters(in: .whitespaces)
+    if t.count >= 2, let f = t.first, f == t.last, f == "\"" || f == "'" {
+      return String(t.dropFirst().dropLast())
+    }
+    return t
+  }
+
+  private enum Flow { case scalar(String), list([String]), map([String: String]) }
+
+  private static func flow(_ s: Substring) -> Flow? {
+    let t = s.trimmingCharacters(in: .whitespaces)
+    if t.hasPrefix("[") && t.hasSuffix("]") {
+      let inner = t.dropFirst().dropLast().trimmingCharacters(in: .whitespaces)
+      return .list(inner.isEmpty ? [] : inner.split(separator: ",", omittingEmptySubsequences: false).map { scalar($0) })
+    }
+    if t.hasPrefix("{") && t.hasSuffix("}") {
+      let inner = t.dropFirst().dropLast().trimmingCharacters(in: .whitespaces)
+      var map = [String: String]()
+      if !inner.isEmpty {
+        for part in inner.split(separator: ",", omittingEmptySubsequences: false) {
+          guard let colon = part.firstIndex(of: ":") else { return nil }
+          map[scalar(part[..<colon])] = scalar(part[part.index(after: colon)...])
+        }
+      }
+      return .map(map)
+    }
+    return .scalar(scalar(t[...]))
+  }
+
+  static func parse(_ text: String) -> (NovaManifest, [String]) {
+    var m = NovaManifest()
+    var errors = [String]()
+    var parent: String?
+    var pending = Set<String>()  // 「键:」后面还没有内容的
+    let lines = text.replacingOccurrences(of: "\r", with: "").components(separatedBy: "\n")
+    for (index, raw) in lines.enumerated() {
+      let n = index + 1
+      let line = stripComment(raw)
+      if line.trimmingCharacters(in: .whitespaces).isEmpty { continue }
+      let lead = line.prefix { $0 == " " || $0 == "\t" }
+      if lead.contains("\t") {
+        errors.append("manifest.yaml 第 \(n) 行：缩进不能用 Tab")
+        continue
+      }
+      let indent = lead.count
+      let body = line.trimmingCharacters(in: .whitespaces)
+      if indent == 0 {
+        guard let colon = body.firstIndex(of: ":"), colon != body.startIndex else {
+          errors.append("manifest.yaml 第 \(n) 行：应为「键: 值」")
+          parent = nil
+          continue
+        }
+        let key = scalar(body[..<colon])
+        let value = body[body.index(after: colon)...]
+        if m.keys.contains(key) { errors.append("manifest.yaml 第 \(n) 行：\(key) 重复") }
+        m.keys.append(key)
+        if value.trimmingCharacters(in: .whitespaces).isEmpty {
+          parent = key
+          pending.insert(key)
+          continue
+        }
+        parent = nil
+        switch flow(value) {
+        case .scalar(let s): m.scalars[key] = s
+        case .list(let l): m.lists[key] = l
+        case .map(let d): m.maps[key] = d
+        case nil: errors.append("manifest.yaml 第 \(n) 行：看不懂 \(value)")
+        }
+        continue
+      }
+      guard indent == 2, let p = parent else {
+        errors.append("manifest.yaml 第 \(n) 行：缩进只能是 0 或 2 个空格，且要跟在「键:」后面")
+        continue
+      }
+      if body == "-" || body.hasPrefix("- ") {
+        if pending.remove(p) != nil { m.lists[p] = [] }
+        guard m.lists[p] != nil else {
+          errors.append("manifest.yaml 第 \(n) 行：\(p) 下混了列表和映射")
+          continue
+        }
+        m.lists[p]!.append(scalar(body.dropFirst()))
+        continue
+      }
+      guard let colon = body.firstIndex(of: ":"), colon != body.startIndex else {
+        errors.append("manifest.yaml 第 \(n) 行：应为「键: 值」")
+        continue
+      }
+      if pending.remove(p) != nil { m.maps[p] = [:] }
+      guard m.maps[p] != nil else {
+        errors.append("manifest.yaml 第 \(n) 行：\(p) 下混了列表和映射")
+        continue
+      }
+      // 映射的值原样记成字符串（keymap 里的 {zh: v} 只给键位图用，这里不展开）。
+      m.maps[p]![scalar(body[..<colon])] = scalar(body[body.index(after: colon)...])
+    }
+    for key in pending { m.scalars[key] = "" }
+    return (m, errors)
+  }
+}
+
+// MARK: - 校验
+
+/// 词条表里每个字出现的次数（辅助码覆盖率按它算）和按词频加权的次数（列缺码的常用字）。
+struct NovaBaseChars {
+  var occurrences = [UInt32: Int]()
+  var frequency = [UInt32: Int]()
+
+  /// nova_wx.base.txt：词\t音节连写\t词频。
+  init(base: Data) {
+    base.withUnsafeBytes { (raw: UnsafeRawBufferPointer) in
+      let bytes = raw.bindMemory(to: UInt8.self)
+      let total = bytes.count
+      var start = 0
+      while start < total {
+        var end = start
+        while end < total && bytes[end] != 0x0A { end += 1 }
+        var tab = start
+        while tab < end && bytes[tab] != 0x09 { tab += 1 }
+        var weightStart = end
+        while weightStart > tab && bytes[weightStart - 1] != 0x09 { weightStart -= 1 }
+        var weight = 0
+        var i = weightStart
+        while i < end, bytes[i] >= 0x30, bytes[i] <= 0x39 {
+          weight = weight * 10 + Int(bytes[i] - 0x30)
+          i += 1
+        }
+        let word = String(decoding: UnsafeBufferPointer(rebasing: bytes[start..<tab]), as: UTF8.self)
+        for s in word.unicodeScalars where s.value != 0xB7 {
+          occurrences[s.value, default: 0] += 1
+          frequency[s.value, default: 0] += weight
+        }
+        start = end + 1
+      }
+    }
+  }
+}
+
+struct NovaPluginCheck {
+  static let idPattern = try! NSRegularExpression(pattern: "^[a-z0-9_-]{1,64}$")
+  static let filePattern = try! NSRegularExpression(pattern: "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+  static let types = ["shuangpin", "aux", "model"]
+  static let required = ["id", "type", "name", "version", "author", "license", "files"]
+  static let needs = ["shuangpin": "keys.tsv", "aux": "aux.tsv"]
+  /// 插件只是数据：带这些扩展名的文件一律拒绝。
+  static let forbidden: Set<String> = ["lua", "py", "pyc", "sh", "bash", "zsh", "command", "js", "mjs", "rb", "pl",
+                                       "so", "dylib", "dll", "exe", "bat", "cmd", "ps1", "app", "jar", "scpt", "bin"]
+  /// 打包工具顺手带进来的，忽略。
+  static let ignored: Set<String> = [".DS_Store", "__MACOSX"]
+  /// 不能用作插件 id：全拼是 Nova 自己的输入方式。
+  static let reservedIDs: Set<String> = ["quanpin"]
+  static let auxCoverage = 0.99
+
+  var manifest = NovaManifest()
+  var errors = [String]()
+  var warnings = [String]()
+
+  static func matches(_ re: NSRegularExpression, _ s: String) -> Bool {
+    re.firstMatch(in: s, range: NSRange(s.startIndex..., in: s)) != nil
+  }
+
+  static func sha256(_ data: Data) -> String { NovaSHA256.hex(data) }
+
+  static func versionTuple(_ v: String) -> [Int] {
+    v.split { !$0.isNumber }.compactMap { Int($0) }
+  }
+
+  static func lines(_ data: Data, _ name: String, _ errors: inout [String]) -> [String] {
+    guard var text = String(data: data, encoding: .utf8) else {
+      errors.append("\(name) 不是 UTF-8")
+      return []
+    }
+    if text.hasPrefix("\u{FEFF}") { text.removeFirst() }
+    var lines = text.components(separatedBy: "\n")
+    if lines.last == "" { lines.removeLast() }
+    return lines.map { $0.hasSuffix("\r") ? String($0.dropLast()) : $0 }
+  }
+
+  /// files：插件里除 manifest.yaml 以外的文件。syllables：nova_quanpin.txt 的「音节 → 自然码编码」。
+  init(files: [String: Data], manifestText: String, folderName: String? = nil,
+       syllables: [String: String]?, base: NovaBaseChars?, novaVersion: String) {
+    let (m, parseErrors) = NovaManifest.parse(manifestText)
+    manifest = m
+    errors = parseErrors
+    for key in Self.required where !m.keys.contains(key) || (key != "files" && (m[key] ?? "").isEmpty) {
+      errors.append("manifest 缺少 \(key)")
+    }
+    let id = m["id"] ?? ""
+    if !id.isEmpty && !Self.matches(Self.idPattern, id) { errors.append("id 只能用小写字母、数字、- 和 _：\(id)") }
+    if Self.reservedIDs.contains(id) { errors.append("id 不能是 \(id)（Nova 保留）") }
+    if let folderName, !id.isEmpty, folderName != id { errors.append("文件夹名 \(folderName) 和 id \(id) 不一致") }
+    let type = m["type"] ?? ""
+    if !Self.types.contains(type) {
+      errors.append("type 只能是 shuangpin | aux | model")
+    } else if type == "model" {
+      errors.append("模型插件要等 Nova 1.0.6")
+    }
+    if let minNova = m["min_nova"], Self.versionTuple(novaVersion).lexicographicallyPrecedes(Self.versionTuple(minNova)) {
+      errors.append("要 Nova \(minNova) 以上")
+    }
+    for name in files.keys.sorted() where !Self.matches(Self.filePattern, name) {
+      errors.append("文件名 \(name) 不合规（不能有子文件夹）")
+    }
+    checkFiles(files)
+    if let need = Self.needs[type] {
+      if let data = files[need] {
+        if type == "shuangpin" { checkShuangpin(data, syllables) } else { checkAux(data, base) }
+      } else {
+        errors.append("\(type) 插件要有 \(need)")
+      }
+    }
+  }
+
+  private mutating func checkFiles(_ files: [String: Data]) {
+    guard let listed = manifest.maps["files"] else {
+      errors.append("files 应是「文件名: SHA-256」的映射")
+      return
+    }
+    for name in files.keys.sorted() {
+      let ext = (name as NSString).pathExtension.lowercased()
+      if Self.forbidden.contains(ext) {
+        errors.append("\(name)：插件只能带数据，不能带脚本或可执行文件")
+      } else if let hash = listed[name] {
+        if hash.lowercased() != Self.sha256(files[name]!) { errors.append("\(name) 的 SHA-256 和 manifest 不符") }
+      } else {
+        errors.append("\(name) 不在 manifest 的 files 里")
+      }
+    }
+    for name in listed.keys.sorted() where files[name] == nil {
+      errors.append("manifest 的 files 里有 \(name)，但插件里没有这个文件")
+    }
+  }
+
+  private mutating func checkShuangpin(_ data: Data, _ syllables: [String: String]?) {
+    var semicolon = false
+    switch manifest["semicolon"] ?? "false" {
+    case "true": semicolon = true
+    case "false": break
+    case let other: errors.append("semicolon 只能是 true 或 false，现在是 \(other)")
+    }
+    if manifest.keys.contains("keymap") && manifest.maps["keymap"] == nil { errors.append("keymap 应是映射") }
+    var unreachable = [String]()
+    if manifest.keys.contains("unreachable") {
+      if let list = manifest.lists["unreachable"] { unreachable = list } else { errors.append("unreachable 应是列表") }
+    }
+    var table = [String: String]()
+    var usesSemicolon = false
+    let keyChars = Set("abcdefghijklmnopqrstuvwxyz;")
+    for (index, line) in Self.lines(data, "keys.tsv", &errors).enumerated() {
+      let n = index + 1
+      let parts = line.components(separatedBy: "\t")
+      guard parts.count == 2 else {
+        errors.append("keys.tsv 第 \(n) 行：应为「两个键<Tab>音节」")
+        continue
+      }
+      let keys = parts[0], syllable = parts[1]
+      guard keys.count == 2, keys.allSatisfy({ keyChars.contains($0) }) else {
+        errors.append("keys.tsv 第 \(n) 行：键只能是两个 a–z 或 ;，现在是 \(keys)")
+        continue
+      }
+      if keys.first == ";" {
+        errors.append("keys.tsv 第 \(n) 行：\(keys) 和 Nova 保留的键冲突（; 开头是选第一个候选）")
+        continue
+      }
+      if keys.last == ";" {
+        usesSemicolon = true
+        if !semicolon { errors.append("keys.tsv 第 \(n) 行：用到了 ; 键，manifest 里要写 semicolon: true") }
+      }
+      if let syllables, syllables[syllable] == nil {
+        errors.append("keys.tsv 第 \(n) 行：\(syllable) 不是 Nova 的音节（ü 写成 v）")
+        continue
+      }
+      if let old = table[keys] {
+        errors.append("keys.tsv 第 \(n) 行：\(keys) 重复（已经是 \(old)）")
+        continue
+      }
+      table[keys] = syllable
+    }
+    if semicolon && !usesSemicolon { errors.append("semicolon: true，但 keys.tsv 里没有用到 ; 键") }
+    guard let syllables else {
+      warnings.append("没有音节表，没查覆盖")
+      return
+    }
+    // 覆盖：Nova 内部的每个自然码编码都要打得出。lo 和 luo 在自然码里都是 lo，有一个就行。
+    let reached = Set(table.values.compactMap { syllables[$0] })
+    let missing = syllables.keys.filter { !reached.contains(syllables[$0]!) }.sorted()
+    for s in unreachable {
+      if syllables[s] == nil {
+        errors.append("unreachable 里的 \(s) 不是 Nova 的音节")
+      } else if !missing.contains(s) {
+        errors.append("unreachable 里的 \(s) 其实打得出，删掉它")
+      }
+    }
+    let really = missing.filter { !unreachable.contains($0) }
+    if !really.isEmpty { errors.append("打不出这些音节：\(really.joined(separator: " "))") }
+    let declared = missing.filter { unreachable.contains($0) }
+    if !declared.isEmpty { warnings.append("方案本身分不开、打不出的音节：\(declared.joined(separator: " "))") }
+  }
+
+  private mutating func checkAux(_ data: Data, _ base: NovaBaseChars?) {
+    var table = Set<UInt32>()
+    let letters = Set("abcdefghijklmnopqrstuvwxyz")
+    for (index, line) in Self.lines(data, "aux.tsv", &errors).enumerated() {
+      let n = index + 1
+      let parts = line.components(separatedBy: "\t")
+      guard parts.count == 2, parts[0].unicodeScalars.count == 1, let ch = parts[0].unicodeScalars.first else {
+        errors.append("aux.tsv 第 \(n) 行：应为「一个字<Tab>辅助码[,辅助码…]」")
+        continue
+      }
+      let bad = parts[1].components(separatedBy: ",").filter { $0.count != 2 || !$0.allSatisfy { letters.contains($0) } }
+      if !bad.isEmpty {
+        errors.append("aux.tsv 第 \(n) 行：辅助码要是两个小写字母，\(bad.joined(separator: ",")) 不是")
+        continue
+      }
+      if !table.insert(ch.value).inserted { errors.append("aux.tsv 第 \(n) 行：\(parts[0]) 重复") }
+    }
+    guard let base else {
+      warnings.append("没有词条表，没查覆盖率")
+      return
+    }
+    let total = base.occurrences.values.reduce(0, +)
+    let covered = base.occurrences.reduce(0) { $0 + (table.contains($1.key) ? $1.value : 0) }
+    let share = total > 0 ? Double(covered) / Double(total) : 0
+    let percent = String(format: "%.2f%%", share * 100)
+    if share < Self.auxCoverage {
+      errors.append("只覆盖词库里 \(percent) 的字（要 99% 以上）")
+    } else {
+      warnings.append("覆盖词库里 \(percent) 的字")
+    }
+    let top = base.frequency.filter { !table.contains($0.key) }
+      .sorted { $0.value != $1.value ? $0.value > $1.value : $0.key < $1.key }
+      .prefix(20).compactMap { Unicode.Scalar($0.key).map { String(Character($0)) } }
+    if !top.isEmpty { warnings.append("缺码的常用字：\(top.joined())") }
+  }
+}
+
+// MARK: - SHA-256
+
+enum NovaSHA256 {
+  static func hex(_ data: Data) -> String {
+    var digest = [UInt8](repeating: 0, count: Int(CC_SHA256_DIGEST_LENGTH))
+    data.withUnsafeBytes { _ = CC_SHA256($0.baseAddress, CC_LONG(data.count), &digest) }
+    return digest.map { String(format: "%02x", $0) }.joined()
+  }
+}
+
+// MARK: - 插件
+
+struct NovaPlugin: Identifiable, Hashable {
+  let id: String
+  let type: String
+  let name: String
+  let version: String
+  let author: String
+  let license: String
+  let homepage: String
+  let source: String
+  /// 设置里名字后面的一句说明（可选，manifest 的 description）。
+  let description: String
+  /// 辅助码插件生成词库时写在文件头里的名字（可选，manifest 的 label，没有时用 name）。
+  let label: String
+  let url: URL
+  let builtin: Bool
+  /// 用户插件，id 和某个内置插件相同（盖住了它）。
+  var overrides = false
+  /// 不能用的原因（文件缺了、改过）。非空时不出现在输入方式、辅助码的选项里。
+  var problems = [String]()
+
+  var usable: Bool { problems.isEmpty }
+  /// 列表里的唯一键：同 id 的内置、用户插件可能同时列出（用户的有问题时）。
+  var key: String { (builtin ? "builtin/" : "user/") + id }
+  var typeName: String { type == "shuangpin" ? "双拼方案" : type == "aux" ? "辅助码" : type }
+}
+
+enum NovaPlugins {
+  /// 内置插件的排列顺序；其余的（用户导入的）按名字排在后面。
+  static let builtinOrder = ["zrm", "flypy", "mspy", "sogou", "abc", "shouda", "ziguang", "pyjj", "guobiao",
+                             "lantian", "daniu",
+                             "aux-zrm", "aux-flypy", "aux-moqi", "aux-hanxin", "aux-tiger", "aux-wubi",
+                             "aux-shouyou", "aux-shyplus", "aux-wx"]
+
+  /// 文件夹里的文件（不含 manifest.yaml）。子文件夹、链接算错误。
+  static func readFolder(_ dir: URL) -> (files: [String: Data], manifest: String?, errors: [String]) {
+    var files = [String: Data](), errors = [String]()
+    let fm = FileManager.default
+    let names = (try? fm.contentsOfDirectory(atPath: dir.path)) ?? []
+    for name in names.sorted() where !NovaPluginCheck.ignored.contains(name) && name != "manifest.yaml" {
+      let url = dir.appendingPathComponent(name)
+      let attrs = try? fm.attributesOfItem(atPath: url.path)
+      guard attrs?[.type] as? FileAttributeType == .typeRegular else {
+        errors.append("\(name)：插件里只能有普通文件，不能有文件夹或链接")
+        continue
+      }
+      if let data = try? Data(contentsOf: url) { files[name] = data } else { errors.append("\(name) 读不出来") }
+    }
+    let manifestURL = dir.appendingPathComponent("manifest.yaml")
+    let attrs = try? fm.attributesOfItem(atPath: manifestURL.path)
+    var manifest: String?
+    if attrs?[.type] as? FileAttributeType == .typeRegular {
+      manifest = (try? Data(contentsOf: manifestURL)).flatMap { String(data: $0, encoding: .utf8) }
+    }
+    return (files, manifest, errors)
+  }
+
+  /// 列出 builtin、user 两个目录下的插件，用户的盖住同 id 的内置。只核对文件和 SHA-256，不查覆盖率。
+  static func scan(builtin: URL?, user: URL?, novaVersion: String) -> [NovaPlugin] {
+    var byID = [String: NovaPlugin]()
+    for (root, isBuiltin) in [(builtin, true), (user, false)] {
+      guard let root, let names = try? FileManager.default.contentsOfDirectory(atPath: root.path) else { continue }
+      for name in names.sorted() where !name.hasPrefix(".") {
+        let dir = root.appendingPathComponent(name, isDirectory: true)
+        var isDir: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: dir.path, isDirectory: &isDir), isDir.boolValue else { continue }
+        let (files, text, readErrors) = readFolder(dir)
+        guard let text else { continue }
+        let check = NovaPluginCheck(files: files, manifestText: text, folderName: name, syllables: nil, base: nil,
+                                    novaVersion: novaVersion)
+        let m = check.manifest
+        var plugin = NovaPlugin(id: name, type: m["type"] ?? "", name: m["name"] ?? name, version: m["version"] ?? "",
+                                author: m["author"] ?? "", license: m["license"] ?? "", homepage: m["homepage"] ?? "",
+                                source: m["source"] ?? "", description: m["description"] ?? "",
+                                label: m["label"] ?? m["name"] ?? name, url: dir, builtin: isBuiltin)
+        plugin.problems = readErrors + check.errors
+        if !isBuiltin, let old = byID[name], old.builtin {
+          // 内置插件改不了类型：同 id 不同类型的用户插件不用。
+          if old.type != plugin.type {
+            plugin.problems.append("和内置的「\(old.name)」同 id，类型却不同")
+          }
+          plugin.overrides = true
+          // 有问题的用户插件不盖住内置的，两个都列出来，用户的显示问题。
+          if !plugin.usable { byID["user/" + name] = plugin; continue }
+        }
+        byID[name] = plugin
+      }
+    }
+    return byID.values.sorted { a, b in
+      let ia = builtinOrder.firstIndex(of: a.id) ?? Int.max, ib = builtinOrder.firstIndex(of: b.id) ?? Int.max
+      return ia != ib ? ia < ib : a.name != b.name ? a.name < b.name : a.id < b.id
+    }
+  }
+
+  enum ImportError: LocalizedError {
+    case invalid([String])
+    case failed(String)
+
+    var errorDescription: String? {
+      switch self {
+      case .invalid(let problems): return problems.joined(separator: "\n")
+      case .failed(let message): return message
+      }
+    }
+  }
+
+  /// zip 里的文件名：有 .. 或绝对路径就不解。
+  private static func zipEntries(_ url: URL) throws -> [String] {
+    let process = Process()
+    process.executableURL = URL(fileURLWithPath: "/usr/bin/zipinfo")
+    process.arguments = ["-1", url.path]
+    let pipe = Pipe()
+    process.standardOutput = pipe
+    process.standardError = FileHandle.nullDevice
+    try process.run()
+    let data = pipe.fileHandleForReading.readDataToEndOfFile()
+    process.waitUntilExit()
+    guard process.terminationStatus == 0 else { throw ImportError.failed("不是有效的 .novaplugin（zip）文件") }
+    return String(decoding: data, as: UTF8.self).split(separator: "\n").map(String.init)
+  }
+
+  private static func unzip(_ url: URL, to dir: URL) throws {
+    for entry in try zipEntries(url) where entry.hasPrefix("/") || entry.split(separator: "/").contains("..") {
+      throw ImportError.invalid(["\(entry)：zip 里的路径不合规"])
+    }
+    let process = Process()
+    process.executableURL = URL(fileURLWithPath: "/usr/bin/ditto")
+    process.arguments = ["-x", "-k", url.path, dir.path]
+    process.standardError = FileHandle.nullDevice
+    try process.run()
+    process.waitUntilExit()
+    guard process.terminationStatus == 0 else { throw ImportError.failed("解不开 \(url.lastPathComponent)") }
+  }
+
+  /// 解开后的根：manifest.yaml 在根上；Finder「压缩」出来的 zip 外面多一层同名文件夹，也认。
+  private static func pluginRoot(_ dir: URL) -> URL {
+    if FileManager.default.fileExists(atPath: dir.appendingPathComponent("manifest.yaml").path) { return dir }
+    let names = ((try? FileManager.default.contentsOfDirectory(atPath: dir.path)) ?? [])
+      .filter { !NovaPluginCheck.ignored.contains($0) }
+    if names.count == 1 {
+      let inner = dir.appendingPathComponent(names[0], isDirectory: true)
+      if FileManager.default.fileExists(atPath: inner.appendingPathComponent("manifest.yaml").path) { return inner }
+    }
+    return dir
+  }
+
+  /// 校验一个插件（.novaplugin、.zip 或文件夹），通过后放进 user 目录。返回装好的插件和提示。
+  /// builtins：已有的内置插件（同 id 不同类型的不收）。
+  static func importPlugin(from source: URL, user: URL, builtins: [NovaPlugin], syllables: [String: String]?,
+                           base: () -> NovaBaseChars?, novaVersion: String) throws -> (NovaPlugin, [String]) {
+    let fm = FileManager.default
+    let temp = fm.temporaryDirectory.appendingPathComponent("nova-plugin-\(UUID().uuidString)", isDirectory: true)
+    try fm.createDirectory(at: temp, withIntermediateDirectories: true)
+    defer { try? fm.removeItem(at: temp) }
+    var isDir: ObjCBool = false
+    guard fm.fileExists(atPath: source.path, isDirectory: &isDir) else { throw ImportError.failed("找不到 \(source.path)") }
+    let root: URL
+    if isDir.boolValue {
+      root = source
+    } else {
+      try unzip(source, to: temp)
+      root = pluginRoot(temp)
+    }
+    let (files, text, readErrors) = readFolder(root)
+    guard let text else { throw ImportError.invalid(readErrors + ["没有 manifest.yaml"]) }
+    let check = NovaPluginCheck(files: files, manifestText: text, syllables: syllables,
+                                base: (NovaManifest.parse(text).0["type"] == "aux") ? base() : nil, novaVersion: novaVersion)
+    var problems = readErrors + check.errors
+    let id = check.manifest["id"] ?? ""
+    if let old = builtins.first(where: { $0.builtin && $0.id == id }), old.type != check.manifest["type"] {
+      problems.append("和内置的「\(old.name)」同 id，类型却不同")
+    }
+    if !problems.isEmpty { throw ImportError.invalid(problems) }
+
+    // 先写到同一目录下的临时文件夹，再换上去：中途失败不会留下半个插件。
+    try fm.createDirectory(at: user, withIntermediateDirectories: true)
+    let staging = user.appendingPathComponent(".importing-\(UUID().uuidString)", isDirectory: true)
+    try fm.createDirectory(at: staging, withIntermediateDirectories: true)
+    do {
+      try Data(text.utf8).write(to: staging.appendingPathComponent("manifest.yaml"))
+      for (name, data) in files { try data.write(to: staging.appendingPathComponent(name)) }
+      let target = user.appendingPathComponent(id, isDirectory: true)
+      if fm.fileExists(atPath: target.path) { try fm.removeItem(at: target) }
+      try fm.moveItem(at: staging, to: target)
+    } catch {
+      try? fm.removeItem(at: staging)
+      throw ImportError.failed("写入插件失败：\(error.localizedDescription)")
+    }
+    let installed = scan(builtin: nil, user: user, novaVersion: novaVersion).first { $0.id == id }
+    guard let installed else { throw ImportError.failed("装好后读不出插件 \(id)") }
+    return (installed, check.warnings)
+  }
+
+  static func delete(_ plugin: NovaPlugin) throws {
+    guard !plugin.builtin else { return }
+    try FileManager.default.removeItem(at: plugin.url)
+  }
+
+  /// nova_quanpin.txt：音节 → 自然码编码。
+  static func loadSyllables(_ url: URL) -> [String: String]? {
+    guard let text = try? String(contentsOf: url, encoding: .utf8) else { return nil }
+    var out = [String: String]()
+    for line in text.split(separator: "\n") where line.hasPrefix("s\t") {
+      let f = line.split(separator: "\t", omittingEmptySubsequences: false)
+      if f.count >= 3 { out[String(f[1])] = String(f[2]) }
+    }
+    return out
+  }
+}

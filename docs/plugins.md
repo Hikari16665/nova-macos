@@ -1,6 +1,6 @@
 # Nova 插件格式（设计稿）
 
-状态：草稿，未实现。
+状态：双拼方案、辅助码插件已在 macOS 实现（1.0.5.5），模型插件未实现。和设计稿不同、或设计稿没写到的地方，见文末「实现说明」。
 
 | 版本 | 插件类型 |
 |---|---|
@@ -179,3 +179,61 @@ eval:                    # 可选：作者自报的 nova-eval 成绩，导入时
 - 辅助码：UserDefaults 的 `NovaAux`（`zrm`、`flypy`、`moqi`），对应到同名的内置辅助码插件 id。
 - 只迁移一次，迁移后记一个标记。
 - 升级后的打字结果必须和升级前逐字节一致。用三套回归评测验证：自然码、全拼、中英混输。
+
+## 实现说明（1.0.5.5，macOS）
+
+代码：`sources/NovaPlugins.swift`（manifest、校验、导入）、`sources/NovaPluginsView.swift`（「插件」页、迁移）、
+`scripts/novaplugin.py`（同一套校验，给 nova-plugins 的 CI 用；`seal` 写 `files:`，`pack` 打 `.novaplugin`）、
+`scripts/shuangpin_table.py`（生成双拼插件的 keys.tsv）。内置插件的源在仓库的 `plugins/`；辅助码插件在仓库里只有
+manifest，`aux.tsv` 由 `scripts/build-nova.sh` 从词库缓存放进去再 `seal`，打包前用同一套规则校验。
+
+**id。** 双拼和辅助码共用一个 id 空间（文件夹都是 `plugins/<id>/`），而「同名」迁移会让小鹤、自然码两边撞名，
+所以辅助码插件一律以 `aux-` 开头：`aux-zrm`、`aux-flypy`、`aux-moqi`、`aux-hanxin`、`aux-tiger`、`aux-wubi`、
+`aux-shouyou`、`aux-shyplus`、`aux-wx`。双拼插件照设计稿用 `zrm`、`flypy`、`mspy`、`sogou`，新加的是 `abc`、
+`shouda`、`ziguang`、`pyjj`、`guobiao`、`lantian`、`daniu`。`quanpin` 保留，不能当 id：全拼是 Nova 自己的
+输入方式，不是两键一音节的表，不做成插件。用户插件和内置插件同 id 但类型不同时不收。
+
+**manifest 的写法。** 只用 YAML 的一个子集（Swift、Python、Lua 都是手写解析）：顶层「键: 值」，值可以是标量、
+`[a, b]`、`{a: b}`；「键:」后面空着时，下一层缩进两个空格，是「名: 值」或「- 项」。`#` 后面是注释。
+另加的可选字段：`description`（设置里名字后面的一句说明）、`label`（辅助码插件写进生成词库文件头的名字）、
+`unreachable`（见下）。`min_nova` 比当前版本新时拒绝。
+
+**双拼的覆盖。** 「覆盖全部音节」按 Nova 内部的编码算：nova_quanpin.txt 里每个自然码编码至少有一对键能打出来。
+lo 和 luo 在自然码里都是 `lo`，有一个就算覆盖（小鹤、微软、搜狗本来就打不出 lo）。方案本身把两个音节放在
+同一对键上、因此打不出的音节，要写进 `unreachable` 列表：列出的音节校验时只提示、不拒绝；写了却其实打得出的
+算错误。首道、蓝天、大牛的 den 和 dia 同是 `dk`，留了 dia，den 写在 `unreachable` 里。
+
+**保留键。** `;` 不能做第一个键（`;` 是选第一个候选）；第二个键是 `;` 时 manifest 要写 `semicolon: true`，
+写了 `semicolon: true` 就必须用到 `;`。
+
+**从万象继承的双拼。** 用 `wanxiang_algebra.yaml` 的 `pro:` 规则，给每个音节造 4 个声调加轻声 5 种写法跑一遍。
+蓝天、国标改用 `base:` 的规则：`pro:` 里蓝天没有零声母规则（a、e、o、ang、eng 打不出），国标的 er 成了单键 `l`；
+`base:` 里这两处是对的，其余和 `pro:` 相同。**万象双拼不收**：它按声调把同一个韵母放在不同的键上，
+去掉声调后 640 对键里有 570 对对到不止一个音节，178 个音节打不出，不是「两个键一个音节」能表示的（和乱序17 一样）。
+
+**辅助码。** 辅助码必须正好两个小写字母：方案的拼写规则只认 `;` 后面两个字母，一个字母的码打不出来
+（万象各版里不是两个字母的码不到万分之一，`aux_tables.py` 本来就丢掉它们）。覆盖率按「字在词条里出现的次数」算，
+不是按不同的字算：汉心、首右+ 只给约 8000 个常用字编码，按不同的字只覆盖 19%，按出现次数是 99.3%。
+「缺码的常用字」按词频加权的次数排。新加的六种辅助码取自万象 v18.2.1：v18.2.1 各版的词条表彼此逐字相同，
+但和 Nova 现在用的 v18.1.8 不同；辅助码表只跟字有关，自然码的 v18.1.8 和 v18.2.1 两张表逐字相同，
+所以词条表仍用 v18.1.8，新表直接用。v18.2.1 的「活力28」里 2 没有辅助码，「2型糖尿病」里有，
+`aux_tables.py aux` 改成没写辅助码的不算另一种（原来三张表的输出不变）。
+
+**导入。** `.novaplugin`、`.zip` 或文件夹都行；Finder「压缩」出来的 zip 外面多一层文件夹，也认。zip 里有 `..`、
+绝对路径、链接、子文件夹，或带脚本、可执行文件扩展名的文件，都拒绝。`.DS_Store`、`__MACOSX` 忽略。
+校验通过后先写到 `plugins/.importing-<随机>`，再整个换成 `plugins/<id>`。
+
+**Lua 怎么知道用哪个方案。** app 设会话属性 `nova_layout`（双拼插件 id），同时把开关 `zrm`、`quanpin` 都关掉；
+`nova_quanpin.lua` 按 id 读 `plugins/<id>/keys.tsv`（用户目录优先，其次 app 的共享目录）和 manifest 里的
+`semicolon`。属性 `nova_plugins_gen` 在导入、删除后加一，Lua 看到变了就重读表。旧的单选开关 `flypy`、`mspy`、
+`sogou` 仍然认，对到同名插件。`nova_shuangpin.txt` 不再使用。
+
+**迁移。** 打法的旧值和插件 id 同名，原样保留；`NovaAux` 的 `zrm`、`flypy`、`moqi` 换成 `aux-zrm`、`aux-flypy`、
+`aux-moqi`，标记是 UserDefaults 的 `NovaPluginsMigrated`。选着的插件被删了或坏了，打法回到自然码，辅助码回到自然码形码。
+
+**Windows 要做的。** 格式不用改，`plugins/` 原样带上即可。还要：
+- Lua 同 macOS（`nova_quanpin.lua`、`nova_raw_keys.lua`），前端按选中的插件设 `nova_layout`、`nova_plugins_gen`，
+  并把 `zrm`、`quanpin`、`flypy`、`mspy`、`sogou` 开关设对；还在用 `nova_shuangpin.txt` 的地方改读插件。
+- 按 `NovaPlugins.swift` 的规则写一份 C++/C# 校验（或调用 `novaplugin.py`）；辅助码的覆盖率要用 `nova_wx.base` 词条表。
+- 换辅助码时按插件的 `aux.tsv` 生成词库（现在读的是 `nova_aux/<方案>.txt`）。
+- 设置里的插件页、`.novaplugin` 文件关联（`WeaselDeployer.exe /importplugin`）和同样的一次性迁移。

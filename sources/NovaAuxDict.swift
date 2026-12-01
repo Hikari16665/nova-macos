@@ -6,7 +6,8 @@
 //
 //  词库里每个字后面带两个形码（`an;oy`），app 里预编译的词库（SharedSupport/build）用自然码形码。
 //  万象各辅助码版本的词条完全一样，形码只跟字有关，所以 app 只带一份不含形码的词条表
-//  （SharedSupport/nova_aux/nova_wx.base.xz，xz 压缩）和每种形码一张「字 → 形码」表（<方案>.txt）。
+//  （SharedSupport/nova_aux/nova_wx.base.xz，xz 压缩）和每种形码一张「字 → 形码」表：
+//  每种形码是一个辅助码插件（plugins/aux-<方案>/aux.tsv，见 docs/plugins.md），用户也可以导入别的。
 //  用户选了别的形码时：
 //    1. 生成 nova_wx.dict.yaml、nova_wx_jp.dict.yaml，写进用户目录。规则见 scripts/wanxiang/aux_tables.py，
 //       两边的输出逐字节一致。
@@ -21,6 +22,22 @@
 
 import Foundation
 import SwiftUI
+
+extension NovaAux {
+  /// 设置里可选的辅助码：内置和导入的辅助码插件。
+  static var schemes: [(id: String, name: String, label: String)] {
+    NovaPluginStore.shared.usable("aux").map { (id: $0.id, name: $0.name, label: $0.label) }
+  }
+
+  static var name: String { schemes.first { $0.id == scheme }?.name ?? "自然码形码" }
+
+  /// 选着的辅助码插件不在了（删掉了、文件坏了）：回到自然码形码。启动时调。
+  static func ensureAvailable() {
+    if scheme != native && NovaPluginStore.shared.plugin(scheme, type: "aux") == nil {
+      NovaAuxBuilder.shared.switchTo(native)
+    }
+  }
+}
 
 // MARK: - 切换流程和进度
 
@@ -96,7 +113,7 @@ final class NovaAuxBuilder: ObservableObject {
       return
     }
     NovaAux.scheme = scheme
-    NovaAux.stamp = scheme == "zrm" ? nil : NovaAux.baseStamp
+    NovaAux.stamp = scheme == NovaAux.native ? nil : NovaAux.baseStamp
     stage = Self.stages.count
     let message = String(format: "已换成%@，用时 %.0f 秒。", NovaAux.name, elapsed)
     done = message
@@ -114,7 +131,7 @@ final class NovaAuxBuilder: ObservableObject {
     let tables = ["nova_wx.table.bin", "nova_wx.reverse.bin", "nova_wx.table.txt", "nova.prism.bin", "nova.prism.txt"]
     let sources = ["nova_wx.dict.yaml", "nova_wx_jp.dict.yaml"].map { user.appendingPathComponent($0) }
 
-    if scheme == "zrm" {
+    if scheme == NovaAux.native {
       // 回到 app 预编译的词表和 prism：删掉用户目录里的。删文件不影响输入法进程已经映射的旧文件。
       for f in tables { try? fm.removeItem(at: build.appendingPathComponent(f)) }
       for f in sources { try? fm.removeItem(at: f) }
@@ -123,9 +140,10 @@ final class NovaAuxBuilder: ObservableObject {
       return
     }
 
-    guard let label = NovaAux.schemes.first(where: { $0.id == scheme })?.label else { return }
+    guard let plugin = NovaPluginStore.shared.plugin(scheme, type: "aux") else { throw NovaAux.Failure.missing("辅助码插件 \(scheme)") }
+    let label = plugin.label
     let baseURL = NovaAux.dataDir.appendingPathComponent("nova_wx.base.xz")
-    let auxURL = NovaAux.dataDir.appendingPathComponent("\(scheme).txt")
+    let auxURL = plugin.url.appendingPathComponent("aux.tsv")
     guard let packed = try? Data(contentsOf: baseURL) else { throw NovaAux.Failure.missing(baseURL.lastPathComponent) }
     guard let auxData = try? Data(contentsOf: auxURL) else { throw NovaAux.Failure.missing(auxURL.lastPathComponent) }
     guard let base = try? (packed as NSData).decompressed(using: .lzma) as Data else {
@@ -236,9 +254,9 @@ struct NovaAuxSection: View {
       Picker("", selection: $selection) {
         ForEach(NovaAux.schemes, id: \.id) { Text($0.name).tag($0.id) }
       }
-      .pickerStyle(.radioGroup)
-      .horizontalRadioGroupLayout()
+      .pickerStyle(.menu)
       .labelsHidden()
+      .frame(width: 220)
       .disabled(builder.running)
       .onChange(of: selection) { value in
         if value != NovaAux.scheme { builder.switchTo(value) }

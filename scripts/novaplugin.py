@@ -33,6 +33,8 @@ FORBIDDEN = {".lua", ".py", ".pyc", ".sh", ".bash", ".zsh", ".command", ".js", "
              ".so", ".dylib", ".dll", ".exe", ".bat", ".cmd", ".ps1", ".app", ".jar", ".scpt", ".bin"}
 # 打包工具顺手带进来的，导入时忽略。
 IGNORED = {".DS_Store", "__MACOSX"}
+# 不能用作插件 id：全拼是 Nova 自己的输入方式。
+RESERVED_IDS = {"quanpin"}
 AUX_COVERAGE = 0.99
 NOVA_VERSION = "1.0.5.5"
 
@@ -201,7 +203,7 @@ def check_shuangpin(m, data, syllables, errors, warnings):
             continue
         keys, syl = parts
         if not re.fullmatch(r"[a-z;]{2}", keys):
-            errors.append(f"keys.tsv 第 {n} 行：键只能是两个 a–z 或 ;，现在是 {keys!r}")
+            errors.append(f"keys.tsv 第 {n} 行：键只能是两个 a–z 或 ;，现在是 {keys}")
             continue
         if keys[0] == ";":
             errors.append(f"keys.tsv 第 {n} 行：{keys} 和 Nova 保留的键冲突（; 开头是选第一个候选）")
@@ -248,7 +250,7 @@ def check_aux(data, base, errors, warnings):
         ch, codes = parts
         bad = [c for c in codes.split(",") if not re.fullmatch(r"[a-z]{2}", c)]
         if bad:
-            errors.append(f"aux.tsv 第 {n} 行：辅助码要是两个小写字母，{','.join(bad)!r} 不是")
+            errors.append(f"aux.tsv 第 {n} 行：辅助码要是两个小写字母，{','.join(bad)} 不是")
             continue
         if ch in table:
             errors.append(f"aux.tsv 第 {n} 行：{ch} 重复")
@@ -261,7 +263,7 @@ def check_aux(data, base, errors, warnings):
     total = sum(occ.values())
     covered = sum(c for ch, c in occ.items() if ch in table)
     share = covered / total if total else 0
-    top = [ch for ch, _ in sorted(freq.items(), key=lambda kv: -kv[1]) if ch not in table][:20]
+    top = [ch for ch, _ in sorted(freq.items(), key=lambda kv: (-kv[1], ord(kv[0]))) if ch not in table][:20]
     if share < AUX_COVERAGE:
         errors.append(f"只覆盖词库里 {share:.2%} 的字（要 99% 以上）")
     else:
@@ -298,7 +300,9 @@ def check(files, manifest_text, syllables=None, base=None, folder_name=None):
             errors.append(f"manifest 缺少 {key}")
     pid = m.get("id", "")
     if isinstance(pid, str) and pid and not ID_RE.match(pid):
-        errors.append(f"id 只能用小写字母、数字、- 和 _：{pid!r}")
+        errors.append(f"id 只能用小写字母、数字、- 和 _：{pid}")
+    if pid in RESERVED_IDS:
+        errors.append(f"id 不能是 {pid}（Nova 保留）")
     if folder_name is not None and pid and folder_name != pid:
         errors.append(f"文件夹名 {folder_name} 和 id {pid} 不一致")
     ptype = m.get("type")
@@ -337,17 +341,27 @@ def read_folder(path):
 
 
 def read_zip(path):
+    """manifest.yaml 要在根上；Finder「压缩」出来的 zip 外面多一层文件夹，也认（和 app 一样）。"""
     files, errors, text = {}, [], None
     with zipfile.ZipFile(path) as z:
-        for info in z.infolist():
+        infos = [i for i in z.infolist()
+                 if i.filename.split("/")[0] not in IGNORED and not i.filename.endswith("/.DS_Store")]
+        names = {i.filename for i in infos}
+        prefix = ""
+        if "manifest.yaml" not in names:
+            tops = {n.split("/")[0] for n in names}
+            if len(tops) == 1 and f"{next(iter(tops))}/manifest.yaml" in names:
+                prefix = next(iter(tops)) + "/"
+        for info in infos:
             name = info.filename
-            if name.split("/")[0] in IGNORED or name.endswith("/.DS_Store"):
+            if prefix and name == prefix:
                 continue
-            if info.is_dir():
-                errors.append(f"{name}：插件里不能有文件夹")
+            if name.startswith("/") or ".." in name.split("/"):
+                errors.append(f"{name}：zip 里的路径不合规")
                 continue
-            if "/" in name or "\\" in name or name.startswith("."):
-                errors.append(f"{name}：文件要放在根上")
+            name = name[len(prefix):] if prefix and name.startswith(prefix) else name
+            if info.is_dir() or "/" in name or "\\" in name:
+                errors.append(f"{info.filename}：插件里不能有文件夹")
                 continue
             if (info.external_attr >> 16) & 0o170000 == 0o120000:
                 errors.append(f"{name}：插件里不能有链接")
@@ -375,7 +389,10 @@ def cmd_check(args):
     base_chars = load_base_chars(base) if base else None
     failed = 0
     for p in paths:
-        files, text, errors = read_folder(p) if p.is_dir() else read_zip(p)
+        try:
+            files, text, errors = read_folder(p) if p.is_dir() else read_zip(p)
+        except (zipfile.BadZipFile, OSError) as e:
+            files, text, errors = {}, None, [f"不是有效的 .novaplugin（zip）文件：{e}"]
         if text is None:
             errors.append("没有 manifest.yaml")
             m, warnings = {}, []

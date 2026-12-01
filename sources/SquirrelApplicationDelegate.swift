@@ -25,6 +25,14 @@ final class SquirrelApplicationDelegate: NSObject, NSApplicationDelegate, UNUser
     addObservers()
   }
 
+  // 双击 .novaplugin（Info.plist 里登记的 im.nova.plugin 类型）：打开设置的「插件」页，校验后导入。
+  func application(_ application: NSApplication, open urls: [URL]) {
+    let plugins = urls.filter { ["novaplugin", "zip"].contains($0.pathExtension.lowercased()) || $0.hasDirectoryPath }
+    guard !plugins.isEmpty else { return }
+    NovaSettingsWindow.shared.show(tab: .plugins)
+    for url in plugins { NovaPluginStore.shared.importPlugin(url) }
+  }
+
   func applicationWillTerminate(_ notification: Notification) {
     // swiftlint:disable:next notification_center_detachment
     NotificationCenter.default.removeObserver(self)
