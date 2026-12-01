@@ -129,14 +129,20 @@ local function load_shuangpin(id, gen, hint)
     local stamp = gen .. "|" .. (hint or "")
     if T.sp[id] ~= nil and T.sp_gen[id] == stamp then return T.sp[id] ~= false end
     T.sp_gen[id] = stamp
-    local dir = hint and hint ~= "" and hint or plugin_dir(id)
-    if not dir then
+    local dir = hint and hint ~= "" and hint or nil
+    local keys_file = dir and io.open(dir .. "keys.tsv", "r")
+    if not keys_file then
+        -- 没有提示，或提示的文件夹没了：按 id 找。
+        dir = plugin_dir(id)
+        keys_file = dir and io.open(dir .. "keys.tsv", "r")
+    end
+    if not keys_file then
         log.error("nova_quanpin: plugin " .. id .. " not found")
         T.sp[id] = false
         return false
     end
     local sp, sp_key, sp_first, best = {}, {}, {}, {}
-    for line in io.lines(dir .. "keys.tsv") do
+    for line in keys_file:lines() do
         local keys, syllable = line:match("^([%l;][%l;])\t(%l+)$")
         local code = keys and T.code[syllable]
         if code then
@@ -149,6 +155,7 @@ local function load_shuangpin(id, gen, hint)
             end
         end
     end
+    keys_file:close()
     local semicolon = false
     local manifest = io.open(dir .. "manifest.yaml", "r")
     if manifest then
