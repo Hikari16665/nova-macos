@@ -180,6 +180,8 @@ struct NovaPluginsTab: View {
             .foregroundColor(store.messageIsError ? .red : .secondary)
             .frame(maxWidth: .infinity, alignment: .leading)
             .textSelection(.enabled)
+            // 可选中的 Text 在 macOS 上内容变了不重绘（删除后还显示「已导入…」），按内容换 id 让它重建。
+            .id(message)
         }
         .frame(maxHeight: 90)
       }
