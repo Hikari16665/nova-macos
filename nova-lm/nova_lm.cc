@@ -433,6 +433,8 @@ class NovaLmFilter : public rime::Filter {
       config->GetBool("nova_lm/drop_orange_context", &drop_orange_);
       config->GetBool("nova_lm/repick", &repick_);
       config->GetDouble("nova_lm/repick_tau", &repick_tau_);
+      config->GetInt("nova_lm/repick_min_syllables", &repick_min_syllables_);
+      if (repick_min_syllables_ < 0) repick_min_syllables_ = 0;
       config->GetDouble("nova_lm/reading_weight", &reading_w_);
       config->GetBool("nova_lm/entity", &entity_);
       config->GetDouble("nova_lm/entity_threshold", &entity_thr_);
@@ -1175,9 +1177,12 @@ class NovaLmFilter : public rime::Filter {
     }
     if (blocks.empty() || top.size() + context_.size() + 2 > (size_t)m.lm.max_pos()) return false;
     const u32string given = top;  // the tree's text, before anything here changes it
+    // Short inputs (1-2 syllables) lack sentence context and are better served by the dictionary + userdb;
+    // still score them for orange hints, but do not override the first choice.
+    const bool can_repick = repick_ && (int)keys.size() >= repick_min_syllables_;
     // 的/地/得, see the header. `recent` are the places still open to GPT-2.
     vector<std::pair<size_t, Block *>> recent;
-    if (repick_ && de_margin_ >= 0)
+    if (can_repick && de_margin_ >= 0)
       for (auto &blk : blocks) {
         if (blk.chosen || blk.aux || blk.focus || blk.frozen) continue;
         for (size_t k = blk.a; k < blk.b; k++) {
@@ -1305,7 +1310,7 @@ class NovaLmFilter : public rime::Filter {
       if (blk.de) retext(blk, top.substr(blk.a, blk.b - blk.a));
       double alt_mass = assess(blk);
       u32string cur = top.substr(blk.a, blk.b - blk.a);
-      if (repick_ && !blk.aux && !blk.abbr && !blk.user && !blk.focus && (!blk.frozen || repick_frozen_) && blk.alt.size() == cur.size() &&
+      if (can_repick && !blk.aux && !blk.abbr && !blk.user && !blk.focus && (!blk.frozen || repick_frozen_) && blk.alt.size() == cur.size() &&
           blk.conf < repick_tau_ && alt_mass > blk.conf) {
         top.replace(blk.a, cur.size(), blk.alt);
         retext(blk, blk.alt);
@@ -1315,7 +1320,7 @@ class NovaLmFilter : public rime::Filter {
         swaps_++;
       }
     }
-    if (repick_) resegment(m, blocks, top, assess);
+    if (can_repick) resegment(m, blocks, top, assess);
 
     // Person and place names, see the header: the entity head tags the final first sentence, and a name that
     // two or more blocks share is made one block.
@@ -1462,6 +1467,7 @@ class NovaLmFilter : public rime::Filter {
   bool drop_orange_ = true;  // nova_lm/drop_orange_context
   bool repick_ = false, repick_frozen_ = false;
   double repick_tau_ = 0.2;
+  int repick_min_syllables_ = 3;
   bool entity_ = false;  // nova_lm/entity: merge person and place names, needs a model with the entity head
   double entity_thr_ = 0.8;  // nova_lm/entity_threshold: least probability of any character's tag inside a name
   std::unordered_map<string, char> last_marks_;  // `from:to:text` of the blocks marked '&' or '%' on the last key
