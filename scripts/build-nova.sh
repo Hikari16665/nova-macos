@@ -23,7 +23,7 @@ DICT="${NOVA_DICT_DIR:-.scratch/wanxiang}"
 # 辅助码插件（plugins/aux-*）的 aux.tsv 也在这里：自然码、小鹤、墨奇和从万象继承的六种。
 AUX_SCHEMES="zrm flypy moqi hanxin tiger wubi shouyou shyplus wx"
 for f in nova_wx.dict.yaml nova_wx_jp.dict.yaml aux/nova_wx.base.txt $(for x in $AUX_SCHEMES; do echo "aux/nova_aux_$x.txt"; done); do
-  [ -f "$DICT/$f" ] || { echo "没有词库 $DICT/$f。先运行 scripts/wanxiang/setup-wanxiang.sh。"; exit 1; }
+  [ -f "$DICT/$f" ] || { echo "没有词库 ${DICT}/${f}。先运行 scripts/wanxiang/setup-wanxiang.sh。"; exit 1; }
 done
 scripts/fetch-model.sh
 LM="${NOVA_LM_DIR:-nova-lm/model}"
