@@ -20,15 +20,17 @@ SS="$APP/Contents/SharedSupport"
 # 词库由 scripts/wanxiang/setup-wanxiang.sh 生成，缓存在 .scratch/wanxiang；NOVA_DICT_DIR 可以换目录。
 # 不用万象语法模型（.gram，420 MB）：它只让整句多对约 0.6%。
 DICT="${NOVA_DICT_DIR:-.scratch/wanxiang}"
-for f in nova_wx.dict.yaml nova_wx_jp.dict.yaml aux/nova_wx.base.txt aux/nova_aux_flypy.txt aux/nova_aux_moqi.txt; do
+# 辅助码插件（plugins/aux-*）的 aux.tsv 也在这里：自然码、小鹤、墨奇和从万象继承的六种。
+AUX_SCHEMES="zrm flypy moqi hanxin tiger wubi shouyou shyplus wx"
+for f in nova_wx.dict.yaml nova_wx_jp.dict.yaml aux/nova_wx.base.txt $(for x in $AUX_SCHEMES; do echo "aux/nova_aux_$x.txt"; done); do
   [ -f "$DICT/$f" ] || { echo "没有词库 $DICT/$f。先运行 scripts/wanxiang/setup-wanxiang.sh。"; exit 1; }
 done
 scripts/fetch-model.sh
 LM="${NOVA_LM_DIR:-nova-lm/model}"
 (cd "$SS" && rm -rf build bopomofo* cangjie5* luna_* pinyin.yaml stroke* terra_* zhuyin.yaml essay.txt ./*.gram \
-  installation.yaml user.yaml lua nova_lm nova_aux nova_themes en_dicts nova_english.txt)
+  installation.yaml user.yaml lua nova_lm nova_aux nova_themes en_dicts nova_english.txt nova_shuangpin.txt plugins)
 cp nova-schema/nova.schema.yaml nova-schema/default.yaml nova-schema/symbols.yaml nova-schema/symbols.custom.yaml \
-  nova-schema/nova_lexicon.txt nova-schema/nova_quanpin.txt nova-schema/nova_shuangpin.txt nova-schema/nova_rare.txt \
+  nova-schema/nova_lexicon.txt nova-schema/nova_quanpin.txt nova-schema/nova_rare.txt \
   "$DICT/nova_wx.dict.yaml" "$DICT/nova_wx_jp.dict.yaml" "$SS/"
 mkdir -p "$SS/lua" "$SS/nova_lm" "$SS/nova_aux" "$SS/nova_themes" "$SS/en_dicts"
 cp nova-schema/lua/*.lua "$SS/lua/"
@@ -40,8 +42,15 @@ cp nova-ui/themes/*.yaml "$SS/nova_themes/"
 # NSData.decompressed(using: .lzma) 能直接解。自然码的表不用带：自然码用预编译的词库。
 python3 -I -c 'import lzma, sys; open(sys.argv[2], "wb").write(lzma.compress(open(sys.argv[1], "rb").read(), check=lzma.CHECK_CRC32, preset=9))' \
   "$DICT/aux/nova_wx.base.txt" "$SS/nova_aux/nova_wx.base.xz"
-cp "$DICT/aux/nova_aux_flypy.txt" "$SS/nova_aux/flypy.txt"
-cp "$DICT/aux/nova_aux_moqi.txt" "$SS/nova_aux/moqi.txt"
+# 内置插件（docs/plugins.md）：双拼插件整个在仓库的 plugins/ 里；辅助码插件在仓库里只有 manifest，
+# aux.tsv 从词库缓存放进去，再按文件内容写 files:。最后用和导入时一样的规则校验一遍，不过就不出包。
+cp -R plugins "$SS/plugins"
+for x in $AUX_SCHEMES; do cp "$DICT/aux/nova_aux_$x.txt" "$SS/plugins/aux-$x/aux.tsv"; done
+python3 -I -B scripts/novaplugin.py seal "$SS"/plugins/aux-*
+python3 -I -B scripts/novaplugin.py check "$SS"/plugins/* --quanpin nova-schema/nova_quanpin.txt \
+  --base "$DICT/aux/nova_wx.base.txt" > "$SS/../plugins-check.txt" \
+  || { cat "$SS/../plugins-check.txt"; echo "内置插件没通过校验"; exit 1; }
+rm -f "$SS/../plugins-check.txt"
 cp "$LM/gpt2.gguf" "$LM/charmap.tsv" "$SS/nova_lm/"
 # 预先编好词库（SharedSupport/build），用户第一次切到 Nova 时不用等编译。--build 在当前目录里部署，
 # 会顺手写下 installation.yaml、user.yaml，不随 app 分发。

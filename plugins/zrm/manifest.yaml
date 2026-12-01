@@ -1,0 +1,11 @@
+id: zrm
+type: shuangpin
+name: 自然码双拼
+version: 1.0.0
+author: Nova
+license: CC-BY-4.0
+homepage: https://github.com/amzxyz/rime-wanxiang
+source: nova_quanpin.txt 的自然码编码（音节表来自万象拼音）
+description: Nova 的原生方案
+files:
+  keys.tsv: e18afe1937ab4b338512e3cd54befecad5915a4e94f45161e426ccc3936bed30

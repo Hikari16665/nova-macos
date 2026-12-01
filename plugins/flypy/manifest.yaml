@@ -1,0 +1,10 @@
+id: flypy
+type: shuangpin
+name: 小鹤双拼
+version: 1.0.0
+author: Nova
+license: LGPL-3.0
+homepage: https://github.com/rime/rime-double-pinyin
+source: rime/rime-double-pinyin 的拼写规则（scripts/shuangpin_table.py 转换）
+files:
+  keys.tsv: 97338644a4ae59d6ee5e4a8800a668ecc9d855244910aea5dad24b8a99df8561

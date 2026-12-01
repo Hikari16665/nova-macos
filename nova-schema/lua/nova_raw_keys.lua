@@ -13,6 +13,8 @@
 --
 -- 自然码不生效：nova_qp_raw 为空，输入本来就是打的字母。
 
+local quanpin = require("nova_quanpin")
+
 local function typed_link(raw, ch)
     local typed = raw .. ch
     if ch == "@" then return raw:match("^%a[%a']*$") ~= nil end
@@ -37,8 +39,8 @@ local function func(key, env)
         return 1
     end
     if raw == ctx.input or (code >= 0x30 and code <= 0x39) or ch == "'" then return 2 end
-    -- 微软、搜狗的 ; 是韵母键（ing），归 nova_quanpin。
-    if ch == ";" and (ctx:get_option("mspy") or ctx:get_option("sogou")) then return 2 end
+    -- 用 ; 的双拼方案（微软、搜狗的 ing，见插件 manifest 的 semicolon），; 是韵母键，归 nova_quanpin。
+    if ch == ";" and quanpin.uses_semicolon(ctx) then return 2 end
     local seg = ctx.composition:back()
     if not seg or seg.menu:prepare(1) > 0 then return 2 end
     env.engine:commit_text(raw)

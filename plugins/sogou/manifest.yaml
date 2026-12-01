@@ -1,0 +1,12 @@
+id: sogou
+type: shuangpin
+name: 搜狗双拼
+version: 1.0.0
+author: Nova
+license: GPL-3.0
+homepage: https://github.com/iDvel/rime-ice
+source: iDvel/rime-ice 的拼写规则（scripts/shuangpin_table.py 转换）
+description: ing 是 ;
+semicolon: true
+files:
+  keys.tsv: 9880b41ed84e600e685c77473807ed4f0793247743fb9f138361dbc776401d2f

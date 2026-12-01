@@ -70,6 +70,10 @@ def make_aux(src, out, tables):
             continue
         for ch, syl in zip(chars, syls):
             aux = ",".join(a for a in syl.partition(";")[2].split(",") if len(a) == 2)
+            # 没写辅助码的不算另一种（万象 v18.2.1 的「活力28」里 2 没有辅助码，「2型糖尿病」里有）。
+            # 以前能跑通的输入，输出不变：那时一个字要么处处为空（不写出），要么处处相同。
+            if not aux:
+                continue
             if table.setdefault(ch, aux) != aux:
                 raise SystemExit(f"{ch} 的辅助码不止一种：{table[ch]} / {aux}")
     with out.open("w", encoding="utf-8") as f:

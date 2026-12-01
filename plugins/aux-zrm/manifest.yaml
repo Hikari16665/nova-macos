@@ -1,0 +1,9 @@
+id: aux-zrm
+type: aux
+name: 自然码形码
+label: 自然码
+version: 1.0.0
+author: amzxyz（万象拼音）
+license: CC-BY-4.0
+homepage: https://github.com/amzxyz/rime-wanxiang
+source: rime-wanxiang v18.1.8 zrm-fuzhu（scripts/wanxiang/aux_tables.py aux）

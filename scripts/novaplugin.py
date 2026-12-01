@@ -1,0 +1,447 @@
+#!/usr/bin/env python3
+"""Nova 插件（docs/plugins.md）的校验、封装工具。只用标准库，nova-plugins 仓库的 CI 也用它。
+校验规则和 app 里的 sources/NovaPlugins.swift 一样，改一边要改另一边。
+
+  novaplugin.py check <插件文件夹或 .novaplugin>... [--quanpin nova_quanpin.txt] [--base nova_wx.base.txt]
+      校验。有错误时退出码 1。双拼插件要 --quanpin（音节表），辅助码插件给了 --base 才查覆盖率。
+  novaplugin.py seal <插件文件夹>...
+      按文件夹里的文件重写 manifest.yaml 的 files:（SHA-256）。
+  novaplugin.py pack <插件文件夹> <输出.novaplugin> [--quanpin …] [--base …]
+      校验通过后打成 .novaplugin（zip，manifest.yaml 在根上）。
+
+manifest.yaml 只用 YAML 的一个子集（Swift、Lua 里也是手写的解析）：
+  key: 值                顶层标量，值可以加引号；# 后面是注释
+  key: [a, b]            流式列表
+  key:                   下一层，缩进两个空格：
+    name: 值             标量
+    name: {a: b, c: d}   流式映射（keymap 用）
+"""
+import hashlib
+import io
+import re
+import sys
+import zipfile
+from pathlib import Path
+
+ID_RE = re.compile(r"^[a-z0-9_-]{1,64}$")
+FILE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+TYPES = ("shuangpin", "aux", "model")
+REQUIRED = ("id", "type", "name", "version", "author", "license", "files")
+NEEDS = {"shuangpin": "keys.tsv", "aux": "aux.tsv"}
+# 插件只是数据：带这些扩展名的文件一律拒绝。
+FORBIDDEN = {".lua", ".py", ".pyc", ".sh", ".bash", ".zsh", ".command", ".js", ".mjs", ".rb", ".pl",
+             ".so", ".dylib", ".dll", ".exe", ".bat", ".cmd", ".ps1", ".app", ".jar", ".scpt", ".bin"}
+# 打包工具顺手带进来的，导入时忽略。
+IGNORED = {".DS_Store", "__MACOSX"}
+AUX_COVERAGE = 0.99
+NOVA_VERSION = "1.0.5.5"
+
+
+class Manifest(dict):
+    pass
+
+
+def strip_comment(s):
+    out, quote = [], None
+    for i, c in enumerate(s):
+        if quote:
+            if c == quote:
+                quote = None
+        elif c in "\"'":
+            quote = c
+        elif c == "#" and (i == 0 or s[i - 1] in " \t"):
+            break
+        out.append(c)
+    return "".join(out).rstrip()
+
+
+def scalar(s):
+    s = s.strip()
+    if len(s) >= 2 and s[0] == s[-1] and s[0] in "\"'":
+        return s[1:-1]
+    return s
+
+
+def flow(s):
+    s = s.strip()
+    if s.startswith("[") and s.endswith("]"):
+        inner = s[1:-1].strip()
+        return [scalar(x) for x in inner.split(",")] if inner else []
+    if s.startswith("{") and s.endswith("}"):
+        inner = s[1:-1].strip()
+        out = {}
+        for part in inner.split(",") if inner else []:
+            k, sep, v = part.partition(":")
+            if not sep:
+                raise ValueError(f"看不懂：{s}")
+            out[scalar(k)] = scalar(v)
+        return out
+    return scalar(s)
+
+
+def parse_manifest(text):
+    """返回 (Manifest, 错误列表)。「key:」后面没有值时，下一层是映射（name: 值）或列表（- 项），看第一项。"""
+    m, errors, parent = Manifest(), [], None
+    for n, raw in enumerate(text.replace("\r", "").split("\n"), 1):
+        line = strip_comment(raw)
+        if not line.strip():
+            continue
+        if "\t" in line[:len(line) - len(line.lstrip())]:
+            errors.append(f"manifest.yaml 第 {n} 行：缩进不能用 Tab")
+            continue
+        indent = len(line) - len(line.lstrip(" "))
+        body = line.strip()
+        if indent == 0:
+            key, sep, value = body.partition(":")
+            if not sep or not key.strip():
+                errors.append(f"manifest.yaml 第 {n} 行：应为「键: 值」")
+                parent = None
+                continue
+            key = scalar(key)
+            if key in m:
+                errors.append(f"manifest.yaml 第 {n} 行：{key} 重复")
+            try:
+                m[key], parent = (flow(value), None) if value.strip() else (None, key)
+            except ValueError as e:
+                errors.append(f"manifest.yaml 第 {n} 行：{e}")
+            continue
+        if indent != 2 or parent is None:
+            errors.append(f"manifest.yaml 第 {n} 行：缩进只能是 0 或 2 个空格，且要跟在「键:」后面")
+            continue
+        if body.startswith("- ") or body == "-":
+            if m[parent] is None:
+                m[parent] = []
+            if not isinstance(m[parent], list):
+                errors.append(f"manifest.yaml 第 {n} 行：{parent} 下混了列表和映射")
+                continue
+            m[parent].append(scalar(body[1:]))
+            continue
+        key, sep, value = body.partition(":")
+        if not sep or not key.strip():
+            errors.append(f"manifest.yaml 第 {n} 行：应为「键: 值」")
+            continue
+        if m[parent] is None:
+            m[parent] = {}
+        if not isinstance(m[parent], dict):
+            errors.append(f"manifest.yaml 第 {n} 行：{parent} 下混了列表和映射")
+            continue
+        try:
+            m[parent][scalar(key)] = flow(value)
+        except ValueError as e:
+            errors.append(f"manifest.yaml 第 {n} 行：{e}")
+    for key, value in m.items():
+        if value is None:
+            m[key] = ""
+    return m, errors
+
+
+def version_tuple(v):
+    return tuple(int(x) for x in re.findall(r"\d+", v))
+
+
+def sha256(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def load_syllables(path):
+    """nova_quanpin.txt：音节 → 自然码编码。"""
+    out = {}
+    for line in open(path, encoding="utf-8"):
+        f = line.rstrip("\n").split("\t")
+        if f[0] == "s":
+            out[f[1]] = f[2]
+    return out
+
+
+def load_base_chars(path):
+    """nova_wx.base.txt：每个字在词条里出现的次数（覆盖率按它算），和按词频加权的次数（列缺码的常用字）。"""
+    occ, freq = {}, {}
+    for line in open(path, encoding="utf-8"):
+        word, _, rest = line.partition("\t")
+        weight = rest.rpartition("\t")[2]
+        m = re.match(r"\d+", weight)
+        w = int(m.group()) if m else 0
+        for ch in word.replace("·", ""):
+            occ[ch] = occ.get(ch, 0) + 1
+            freq[ch] = freq.get(ch, 0) + w
+    return occ, freq
+
+
+def read_lines(data, name, errors):
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        errors.append(f"{name} 不是 UTF-8")
+        return []
+    if text.startswith("﻿"):
+        text = text[1:]
+    lines = text.split("\n")
+    if lines and lines[-1] == "":
+        lines.pop()
+    return [line.rstrip("\r") for line in lines]
+
+
+def check_shuangpin(m, data, syllables, errors, warnings):
+    semicolon = m.get("semicolon", "false")
+    if semicolon not in ("true", "false"):
+        errors.append(f"semicolon 只能是 true 或 false，现在是 {semicolon}")
+        semicolon = "false"
+    semicolon = semicolon == "true"
+    if "keymap" in m and not isinstance(m["keymap"], dict):
+        errors.append("keymap 应是映射")
+    unreachable = m.get("unreachable", [])
+    if not isinstance(unreachable, list):
+        errors.append("unreachable 应是列表")
+        unreachable = []
+    table, uses_semicolon = {}, False
+    for n, line in enumerate(read_lines(data, "keys.tsv", errors), 1):
+        parts = line.split("\t")
+        if len(parts) != 2:
+            errors.append(f"keys.tsv 第 {n} 行：应为「两个键<Tab>音节」")
+            continue
+        keys, syl = parts
+        if not re.fullmatch(r"[a-z;]{2}", keys):
+            errors.append(f"keys.tsv 第 {n} 行：键只能是两个 a–z 或 ;，现在是 {keys!r}")
+            continue
+        if keys[0] == ";":
+            errors.append(f"keys.tsv 第 {n} 行：{keys} 和 Nova 保留的键冲突（; 开头是选第一个候选）")
+            continue
+        if keys[1] == ";":
+            uses_semicolon = True
+            if not semicolon:
+                errors.append(f"keys.tsv 第 {n} 行：用到了 ; 键，manifest 里要写 semicolon: true")
+        if syllables is not None and syl not in syllables:
+            errors.append(f"keys.tsv 第 {n} 行：{syl} 不是 Nova 的音节（ü 写成 v）")
+            continue
+        if keys in table:
+            errors.append(f"keys.tsv 第 {n} 行：{keys} 重复（已经是 {table[keys]}）")
+            continue
+        table[keys] = syl
+    if semicolon and not uses_semicolon:
+        errors.append("semicolon: true，但 keys.tsv 里没有用到 ; 键")
+    if syllables is None:
+        warnings.append("没给音节表（--quanpin），没查覆盖")
+        return
+    # 覆盖：Nova 内部的每个自然码编码都要打得出。lo 和 luo 在自然码里都是 lo，有一个就行。
+    reached = {syllables[s] for s in table.values()}
+    missing = [s for s in syllables if syllables[s] not in reached]
+    for s in unreachable:
+        if s not in syllables:
+            errors.append(f"unreachable 里的 {s} 不是 Nova 的音节")
+        elif s not in missing:
+            errors.append(f"unreachable 里的 {s} 其实打得出，删掉它")
+    really = [s for s in missing if s not in unreachable]
+    if really:
+        errors.append(f"打不出这些音节：{' '.join(really)}")
+    declared = [s for s in missing if s in unreachable]
+    if declared:
+        warnings.append(f"方案本身分不开、打不出的音节：{' '.join(declared)}")
+
+
+def check_aux(data, base, errors, warnings):
+    table = {}
+    for n, line in enumerate(read_lines(data, "aux.tsv", errors), 1):
+        parts = line.split("\t")
+        if len(parts) != 2 or len(parts[0]) != 1:
+            errors.append(f"aux.tsv 第 {n} 行：应为「一个字<Tab>辅助码[,辅助码…]」")
+            continue
+        ch, codes = parts
+        bad = [c for c in codes.split(",") if not re.fullmatch(r"[a-z]{2}", c)]
+        if bad:
+            errors.append(f"aux.tsv 第 {n} 行：辅助码要是两个小写字母，{','.join(bad)!r} 不是")
+            continue
+        if ch in table:
+            errors.append(f"aux.tsv 第 {n} 行：{ch} 重复")
+            continue
+        table[ch] = codes
+    if base is None:
+        warnings.append("没给词条表（--base），没查覆盖率")
+        return
+    occ, freq = base
+    total = sum(occ.values())
+    covered = sum(c for ch, c in occ.items() if ch in table)
+    share = covered / total if total else 0
+    top = [ch for ch, _ in sorted(freq.items(), key=lambda kv: -kv[1]) if ch not in table][:20]
+    if share < AUX_COVERAGE:
+        errors.append(f"只覆盖词库里 {share:.2%} 的字（要 99% 以上）")
+    else:
+        warnings.append(f"覆盖词库里 {share:.2%} 的字")
+    if top:
+        warnings.append(f"缺码的常用字：{''.join(top)}")
+
+
+def check_files(files, m, errors):
+    """files: {文件名: 字节}（不含 manifest.yaml）。"""
+    listed = m.get("files")
+    if not isinstance(listed, dict):
+        errors.append("files 应是「文件名: SHA-256」的映射")
+        return
+    for name, data in files.items():
+        if Path(name).suffix.lower() in FORBIDDEN:
+            errors.append(f"{name}：插件只能带数据，不能带脚本或可执行文件")
+        elif name not in listed:
+            errors.append(f"{name} 不在 manifest 的 files 里")
+        elif not isinstance(listed[name], str) or listed[name].lower() != sha256(data):
+            errors.append(f"{name} 的 SHA-256 和 manifest 不符")
+    for name in listed:
+        if name not in files:
+            errors.append(f"manifest 的 files 里有 {name}，但插件里没有这个文件")
+
+
+def check(files, manifest_text, syllables=None, base=None, folder_name=None):
+    """files：{文件名: 字节}，不含 manifest.yaml。返回 (manifest, 错误, 提示)。"""
+    errors, warnings = [], []
+    m, perr = parse_manifest(manifest_text)
+    errors += perr
+    for key in REQUIRED:
+        if key not in m or (m[key] in ("", {}, []) and key != "files"):
+            errors.append(f"manifest 缺少 {key}")
+    pid = m.get("id", "")
+    if isinstance(pid, str) and pid and not ID_RE.match(pid):
+        errors.append(f"id 只能用小写字母、数字、- 和 _：{pid!r}")
+    if folder_name is not None and pid and folder_name != pid:
+        errors.append(f"文件夹名 {folder_name} 和 id {pid} 不一致")
+    ptype = m.get("type")
+    if ptype not in TYPES:
+        errors.append(f"type 只能是 {' | '.join(TYPES)}")
+    elif ptype == "model":
+        errors.append("模型插件要等 Nova 1.0.6")
+    if isinstance(m.get("min_nova"), str) and version_tuple(m["min_nova"]) > version_tuple(NOVA_VERSION):
+        errors.append(f"要 Nova {m['min_nova']} 以上")
+    for name in files:
+        if not FILE_RE.match(name):
+            errors.append(f"文件名 {name!r} 不合规（不能有子文件夹）")
+    check_files(files, m, errors)
+    need = NEEDS.get(ptype)
+    if need and need not in files:
+        errors.append(f"{ptype} 插件要有 {need}")
+    elif ptype == "shuangpin":
+        check_shuangpin(m, files[need], syllables, errors, warnings)
+    elif ptype == "aux":
+        check_aux(files[need], base, errors, warnings)
+    return m, errors, warnings
+
+
+def read_folder(path):
+    files, errors = {}, []
+    for p in sorted(path.iterdir()):
+        if p.name in IGNORED or p.name == "manifest.yaml":
+            continue
+        if p.is_symlink() or not p.is_file():
+            errors.append(f"{p.name}：插件里只能有普通文件，不能有文件夹或链接")
+            continue
+        files[p.name] = p.read_bytes()
+    manifest = path / "manifest.yaml"
+    text = manifest.read_text(encoding="utf-8") if manifest.is_file() else None
+    return files, text, errors
+
+
+def read_zip(path):
+    files, errors, text = {}, [], None
+    with zipfile.ZipFile(path) as z:
+        for info in z.infolist():
+            name = info.filename
+            if name.split("/")[0] in IGNORED or name.endswith("/.DS_Store"):
+                continue
+            if info.is_dir():
+                errors.append(f"{name}：插件里不能有文件夹")
+                continue
+            if "/" in name or "\\" in name or name.startswith("."):
+                errors.append(f"{name}：文件要放在根上")
+                continue
+            if (info.external_attr >> 16) & 0o170000 == 0o120000:
+                errors.append(f"{name}：插件里不能有链接")
+                continue
+            data = z.read(info)
+            if name == "manifest.yaml":
+                text = data.decode("utf-8", errors="replace")
+            else:
+                files[name] = data
+    return files, text, errors
+
+
+def cmd_check(args):
+    quanpin = base = None
+    paths = []
+    it = iter(args)
+    for a in it:
+        if a == "--quanpin":
+            quanpin = next(it)
+        elif a == "--base":
+            base = next(it)
+        else:
+            paths.append(Path(a))
+    syllables = load_syllables(quanpin) if quanpin else None
+    base_chars = load_base_chars(base) if base else None
+    failed = 0
+    for p in paths:
+        files, text, errors = read_folder(p) if p.is_dir() else read_zip(p)
+        if text is None:
+            errors.append("没有 manifest.yaml")
+            m, warnings = {}, []
+        else:
+            m, e2, warnings = check(files, text, syllables, base_chars, p.name if p.is_dir() else None)
+            errors += e2
+        label = f"{p}（{m.get('id', '?')}，{m.get('type', '?')}）"
+        print(("✗ " if errors else "✓ ") + label)
+        for e in errors:
+            print(f"    错误：{e}")
+        for w in warnings:
+            print(f"    提示：{w}")
+        failed += bool(errors)
+    return 1 if failed else 0
+
+
+def seal(path):
+    text = (path / "manifest.yaml").read_text(encoding="utf-8")
+    kept, skipping = [], False
+    for line in text.split("\n"):
+        if re.match(r"^files:\s*(#.*)?$", line):
+            skipping = True
+            continue
+        if skipping and (line.startswith(" ") or not line.strip()):
+            continue
+        skipping = False
+        kept.append(line)
+    while kept and not kept[-1].strip():
+        kept.pop()
+    files, _, errors = read_folder(path)
+    if errors:
+        raise SystemExit("\n".join(errors))
+    kept.append("files:")
+    kept += [f"  {name}: {sha256(data)}" for name, data in sorted(files.items())]
+    (path / "manifest.yaml").write_text("\n".join(kept) + "\n", encoding="utf-8")
+
+
+def cmd_pack(args):
+    src, out = Path(args[0]), Path(args[1])
+    if cmd_check([str(src)] + args[2:]):
+        return 1
+    files, text, _ = read_folder(src)
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("manifest.yaml", text)
+        for name, data in sorted(files.items()):
+            z.writestr(name, data)
+    out.write_bytes(buf.getvalue())
+    print(f"已打包：{out}")
+    return 0
+
+
+def main():
+    if len(sys.argv) < 3:
+        raise SystemExit(__doc__)
+    cmd, args = sys.argv[1], sys.argv[2:]
+    if cmd == "check":
+        sys.exit(cmd_check(args))
+    elif cmd == "seal":
+        for a in args:
+            seal(Path(a))
+    elif cmd == "pack":
+        sys.exit(cmd_pack(args))
+    else:
+        raise SystemExit(f"不认识的命令：{cmd}")
+
+
+if __name__ == "__main__":
+    main()
