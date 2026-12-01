@@ -143,9 +143,13 @@ enum NovaOptions {
   }
 
   // 要设给 Rime 的会话属性：nova_layout 是双拼插件的 id（lua/nova_quanpin.lua 按它读 plugins/<id>/keys.tsv），
+  // nova_layout_dir 是校验过的那份插件的文件夹（以 / 结尾，自然码、全拼时为空），
   // nova_plugins_gen 变了说明插件导入、删除过，lua 重读表。
   static var properties: [(String, String)] {
-    [("nova_layout", layout), ("nova_plugins_gen", String(NovaPluginStore.generation))]
+    let current = layout
+    let dir = NovaPluginStore.shared.plugin(current, type: "shuangpin").map { $0.url.path + "/" } ?? ""
+    return [("nova_layout", current), ("nova_layout_dir", current == "zrm" || current == quanpin.id ? "" : dir),
+            ("nova_plugins_gen", String(NovaPluginStore.generation))]
   }
 }
 

@@ -224,8 +224,8 @@ lo 和 luo 在自然码里都是 `lo`，有一个就算覆盖（小鹤、微软�
 校验通过后先写到 `plugins/.importing-<随机>`，再整个换成 `plugins/<id>`。
 
 **Lua 怎么知道用哪个方案。** app 设会话属性 `nova_layout`（双拼插件 id），同时把开关 `zrm`、`quanpin` 都关掉；
-`nova_quanpin.lua` 按 id 读 `plugins/<id>/keys.tsv`（用户目录优先，其次 app 的共享目录）和 manifest 里的
-`semicolon`。属性 `nova_plugins_gen` 在导入、删除后加一，Lua 看到变了就重读表。旧的单选开关 `flypy`、`mspy`、
+`nova_quanpin.lua` 按 id 读 `plugins/<id>/keys.tsv` 和 manifest 里的 `semicolon`；app 另设 `nova_layout_dir`
+（校验过的那份插件的文件夹），有它就只读那里，没有时用户目录优先，其次 app 的共享目录。属性 `nova_plugins_gen` 在导入、删除后加一，Lua 看到变了就重读表。旧的单选开关 `flypy`、`mspy`、
 `sogou` 仍然认，对到同名插件。`nova_shuangpin.txt` 不再使用。
 
 **迁移。** 打法的旧值和插件 id 同名，原样保留；`NovaAux` 的 `zrm`、`flypy`、`moqi` 换成 `aux-zrm`、`aux-flypy`、

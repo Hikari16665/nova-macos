@@ -32,6 +32,8 @@
 -- 别家双拼也走这里。每种双拼是一个插件（docs/plugins.md）：plugins/<id>/keys.tsv 是「两个键 → 音节」，
 -- manifest.yaml 的 semicolon 说明用不用 ; 键。用户目录的 plugins/ 优先，其次是 app 自带的（共享目录）。
 -- 用哪个由 app 设的会话属性 nova_layout 决定（插件 id），同时 zrm、quanpin 两个开关都是关的；
+-- app 还设 nova_layout_dir（校验过的那份插件的文件夹），有它就只读那里：用户目录里同 id 的插件坏了时，
+-- app 用的是内置的，这里也要读内置的。
 -- 旧的单选开关 flypy、mspy、sogou 也还认，对到同名的插件。plugins_gen 属性变了（导入、删除插件）就重读表。
 -- 打的键每两个一组，查表得到音节，再换成自然码。末尾单独一个键当没打完的音节。
 -- 不切音节、不纠错、没有简拼。用 ; 的方案（微软、搜狗的 ing），; 只在前面是没打完的音节时才当拼音，
@@ -123,10 +125,11 @@ local function plugin_dir(id)
     return path and path:sub(1, -#"keys.tsv" - 1)
 end
 
-local function load_shuangpin(id, gen)
-    if T.sp[id] ~= nil and T.sp_gen[id] == gen then return T.sp[id] ~= false end
-    T.sp_gen[id] = gen
-    local dir = plugin_dir(id)
+local function load_shuangpin(id, gen, hint)
+    local stamp = gen .. "|" .. (hint or "")
+    if T.sp[id] ~= nil and T.sp_gen[id] == stamp then return T.sp[id] ~= false end
+    T.sp_gen[id] = stamp
+    local dir = hint and hint ~= "" and hint or plugin_dir(id)
     if not dir then
         log.error("nova_quanpin: plugin " .. id .. " not found")
         T.sp[id] = false
@@ -333,7 +336,7 @@ local function layout_of(ctx)
     local gen = ctx:get_property("nova_plugins_gen") or ""
     local id = ctx:get_property("nova_layout") or ""
     if id ~= "" and id ~= "zrm" and id ~= "quanpin" then
-        return load_shuangpin(id, gen) and id or nil
+        return load_shuangpin(id, gen, ctx:get_property("nova_layout_dir")) and id or nil
     end
     for _, name in ipairs(LEGACY) do
         if ctx:get_option(name) then return load_shuangpin(name, gen) and name or nil end
