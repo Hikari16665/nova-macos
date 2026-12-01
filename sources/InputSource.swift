@@ -59,26 +59,28 @@ final class SquirrelInstaller {
     !getInputSource(modes: InputMode.allCases).isEmpty
   }
 
+  // 每一行即时追加到日志目录的 nova-install.log，「导出日志」会带上；进程中途被杀也不丢。
+  static func installLog(_ message: String) {
+    let url = SquirrelApp.logDir.appending(component: "nova-install.log")
+    try? FileManager.default.createDirectory(at: SquirrelApp.logDir, withIntermediateDirectories: true)
+    let stamp = ISO8601DateFormatter().string(from: Date())
+    let line = "\(stamp) \(message)\n"
+    print(message)
+    if let handle = try? FileHandle(forWritingTo: url) {
+      handle.seekToEndOfFile()
+      handle.write(Data(line.utf8))
+      try? handle.close()
+    } else {
+      try? line.write(to: url, atomically: true, encoding: .utf8)
+    }
+  }
+
   // 安装包装完后的收尾（postinstall 在用户会话里放到后台跑）。
   // Installer.app 在 postinstall 之后还会登记 bundle、通知系统更新，这之后 Nova 可能从输入法列表里掉出去（#29）；
   // 命令行的 installer 没有这两步，所以 sudo installer 装不出这个问题。
   // 做法：等几秒补一次；安装器还开着就等它退出后再补一次。每次都核对列表里有没有 Nova，没有就重试。
   func finishInstall() {
-    // 每一行即时追加到日志目录的 nova-install.log，「导出日志」会带上；进程中途被杀也不丢。
-    let url = SquirrelApp.logDir.appending(component: "nova-install.log")
-    try? FileManager.default.createDirectory(at: SquirrelApp.logDir, withIntermediateDirectories: true)
-    func log(_ message: String) {
-      let stamp = ISO8601DateFormatter().string(from: Date())
-      let line = "\(stamp) \(message)\n"
-      print(message)
-      if let handle = try? FileHandle(forWritingTo: url) {
-        handle.seekToEndOfFile()
-        handle.write(Data(line.utf8))
-        try? handle.close()
-      } else {
-        try? line.write(to: url, atomically: true, encoding: .utf8)
-      }
-    }
+    let log = Self.installLog
     func attempt(select: Bool) {
       for round in 1...4 {
         let registered = register()
@@ -86,7 +88,7 @@ final class SquirrelInstaller {
         if select { self.select() }
         Thread.sleep(forTimeInterval: 2)
         let listed = isListed()
-        log("round \(round): register=\(registered) listed=\(listed) enabled=\(enabledModes().map { $0.rawValue })")
+        log("round \(round): register=\(registered) listed=\(listed) prefs=\(self.inEnabledPrefs()) enabled=\(enabledModes().map { $0.rawValue })")
         if listed && !enabledModes().isEmpty { return }
       }
     }
@@ -104,6 +106,52 @@ final class SquirrelInstaller {
     // 只在 Nova 又掉了时才重新选中，免得用户已经切到别的输入法又被切回来。
     attempt(select: !listed)
     log("finish-install done, listed=\(isListed())")
+  }
+
+  // 用户的已启用输入法设置里有没有 Nova。第三方输入法记在 com.apple.inputsources 的
+  // AppleEnabledThirdPartyInputSources（macOS 26 实测），旧系统可能记在 com.apple.HIToolbox 的 AppleEnabledInputSources，两处都看。
+  // 不能只看 TIS 的 enabled 属性：刚装好、还没重新登录时，Nova 不在设置里也可能报 enabled=1。
+  func inEnabledPrefs() -> Bool {
+    let places = [("com.apple.inputsources", "AppleEnabledThirdPartyInputSources"),
+                  ("com.apple.HIToolbox", "AppleEnabledInputSources")]
+    for (domain, key) in places {
+      CFPreferencesAppSynchronize(domain as CFString)
+      guard let list = CFPreferencesCopyAppValue(key as CFString, domain as CFString) as? [[String: Any]] else { continue }
+      let found = list.contains { entry in
+        entry.values.contains { ($0 as? String)?.hasPrefix("im.nova.inputmethod.NovaSquirrel") == true }
+      }
+      if found { return true }
+    }
+    return false
+  }
+
+  // 安装后第一次登录时跑一次（postinstall 放的一次性 LaunchAgent）。
+  // macOS 要重新登录后才认新装的输入法；只注销不会自动把 Nova 加进列表，这里替用户加上并选中。
+  // 结果追加到 nova-install.log。
+  func loginSetup() {
+    let log = Self.installLog
+    log("login-setup start, prefs=\(inEnabledPrefs()) listed=\(isListed())")
+    Thread.sleep(forTimeInterval: 3)
+    for round in 1...6 {
+      let registered = register()
+      if !inEnabledPrefs() {
+        // enable() 看到 TIS 报 enabled=1 会跳过，这里直接调；还不行就先关再开，逼系统写进设置。
+        for (_, source) in getInputSource(modes: [.primary]) {
+          var status = TISEnableInputSource(source)
+          if round > 2 && !inEnabledPrefs() {
+            TISDisableInputSource(source)
+            status = TISEnableInputSource(source)
+          }
+          log("round \(round): enable status=\(status)")
+        }
+      }
+      select()
+      Thread.sleep(forTimeInterval: 2)
+      let prefs = inEnabledPrefs()
+      log("round \(round): register=\(registered) prefs=\(prefs) current=\(Self.currentInputSourceID() ?? "?")")
+      if prefs { break }
+    }
+    log("login-setup done, prefs=\(inEnabledPrefs())")
   }
 
   // Installer.app 或命令行 installer 还在跑。

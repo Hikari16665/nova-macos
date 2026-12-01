@@ -76,6 +76,9 @@ struct SquirrelApp {
         case "--finish-install":
           installer.finishInstall()
           return true
+        case "--login-setup":
+          installer.loginSetup()
+          return true
         case "--enable-input-source":
           if args.count > 2 {
             let modes = args[2...].map { SquirrelInstaller.InputMode(rawValue: $0) }.compactMap { $0 }
@@ -197,5 +200,6 @@ Install Squirrel:
   --disable-input-source [source id...] input source list optional
   --select-input-source [source id]     input source optional
   --finish-install                      re-register after the installer exits (run by postinstall)
+  --login-setup                         enable and select Nova at first login after install
 """
 }

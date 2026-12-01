@@ -10,5 +10,5 @@
     <choice id="nova" visible="false">
         <pkg-ref id="im.nova.inputmethod.NovaSquirrel"/>
     </choice>
-    <pkg-ref id="im.nova.inputmethod.NovaSquirrel" version="VERSION" onConclusion="none">nova-component.pkg</pkg-ref>
+    <pkg-ref id="im.nova.inputmethod.NovaSquirrel" version="VERSION" onConclusion="RequireLogout">nova-component.pkg</pkg-ref>
 </installer-gui-script>
