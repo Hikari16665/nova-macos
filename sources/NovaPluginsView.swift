@@ -2,8 +2,8 @@
 //  NovaPluginsView.swift
 //  Squirrel
 //
-//  插件在 app 里的一面：列出、导入、删除（NovaPluginStore），设置的「插件」页，
-//  和老用户的一次性迁移（打法、辅助码的选择换成插件 id）。格式和校验见 NovaPlugins.swift、docs/plugins.md。
+//  插件在 app 里的一面：列出、导入、删除、开关（NovaPluginStore）和设置的「插件」页。
+//  格式、校验、开关的默认值和老用户的迁移见 NovaPlugins.swift、docs/plugins.md。
 //
 
 import AppKit
@@ -16,6 +16,9 @@ final class NovaPluginStore: ObservableObject {
 
   static var builtinDir: URL? { Bundle.main.sharedSupportURL?.appendingPathComponent("plugins", isDirectory: true) }
   static var userDir: URL { SquirrelApp.userDir.appendingPathComponent("plugins", isDirectory: true) }
+  static var switches: NovaPluginSwitches { NovaPluginSwitches(defaults: .standard) }
+  /// 插件列表、开关变了（导入、删除、开关）。设置里的「输入方式」按它刷新。
+  static let didChange = Notification.Name("NovaPluginsChanged")
   static var novaVersion: String { Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "0" }
 
   /// 导入、删除一次加一。设给 Rime 的会话属性 nova_plugins_gen，lua/nova_quanpin.lua 看到变了就重读双拼表。
@@ -35,14 +38,41 @@ final class NovaPluginStore: ObservableObject {
     plugins = NovaPlugins.scan(builtin: Self.builtinDir, user: Self.userDir, novaVersion: Self.novaVersion)
   }
 
-  /// 能用的插件（有问题的不算），按设置里的顺序。
+  /// 能用的插件（有问题的不算），按设置里的顺序，不管开关。
   func usable(_ type: String) -> [NovaPlugin] { plugins.filter { $0.type == type && $0.usable } }
 
   func plugin(_ id: String, type: String) -> NovaPlugin? { usable(type).first { $0.id == id } }
 
+  func isEnabled(_ plugin: NovaPlugin) -> Bool { Self.switches.isEnabled(plugin.id, builtin: plugin.builtin) }
+
+  /// 「输入方式」里列出的：能用而且开着的，外加正在用的那个（关不掉，也总要列出来）。
+  func choices(_ type: String, current: String) -> [NovaPlugin] {
+    usable(type).filter { isEnabled($0) || $0.id == current }
+  }
+
+  /// 正在用的插件：打法或辅助码选的就是它（换辅助码编译中时，要换成的那个也算）。
+  func inUse(_ plugin: NovaPlugin) -> Bool {
+    switch plugin.type {
+    case "shuangpin": return NovaOptions.layout == plugin.id
+    case "aux": return NovaAux.scheme == plugin.id || (NovaAuxBuilder.shared.running && NovaAuxBuilder.shared.target == plugin.id)
+    default: return false
+    }
+  }
+
+  /// 打开或关掉一个插件。正在用的关不掉，返回 false。
+  @discardableResult
+  func setEnabled(_ plugin: NovaPlugin, _ on: Bool) -> Bool {
+    if !on && inUse(plugin) { return false }
+    Self.switches.set(plugin.id, on)
+    objectWillChange.send()
+    NotificationCenter.default.post(name: Self.didChange, object: nil)
+    return true
+  }
+
   private func changed() {
     UserDefaults.standard.set(Self.generation + 1, forKey: Self.generationKey)
     reload()
+    NotificationCenter.default.post(name: Self.didChange, object: nil)
     NotificationCenter.default.post(name: NovaOptions.changed, object: nil)
   }
 
@@ -60,6 +90,8 @@ final class NovaPluginStore: ObservableObject {
         self.importing = false
         switch result {
         case .success(let (plugin, warnings)):
+          // 导入的插件默认开着（重新导入以前关掉的也一样）。
+          Self.switches.set(plugin.id, true)
           self.changed()
           self.message = "已导入「\(plugin.name)」（\(plugin.typeName)）。" + (warnings.isEmpty ? "" : "\n" + warnings.joined(separator: "\n"))
           self.messageIsError = false
@@ -83,9 +115,10 @@ final class NovaPluginStore: ObservableObject {
       messageIsError = true
       return
     }
-    changed()
     message = "已删除「\(plugin.name)」。"
     messageIsError = false
+    if !plugins.contains(where: { $0.builtin && $0.id == plugin.id }) { Self.switches.forget(plugin.id) }
+    changed()
     // 正在用的被删了：有同 id 的内置插件就回到内置的，没有就回到自然码。
     if plugin.type == "shuangpin" && NovaOptions.storedLayout == plugin.id && self.plugin(plugin.id, type: "shuangpin") == nil {
       NovaOptions.layout = "zrm"
@@ -104,36 +137,21 @@ final class NovaPluginStore: ObservableObject {
   }
 }
 
-// MARK: - 升级迁移
-
-enum NovaPluginMigration {
-  private static let doneKey = "NovaPluginsMigrated"
-
-  /// 内置方案改成插件之前，打法存的是 zrm、flypy、mspy、sogou、quanpin，和插件 id 同名，原样保留；
-  /// 辅助码存的是 zrm、flypy、moqi，换成 aux- 开头的插件 id（双拼和辅助码的插件共用一个 id 空间，
-  /// 小鹤、自然码两边都有）。只做一次，做完记一个标记。词库的生成标记（NovaAuxStamp）不动：表的内容没变。
-  static func run() {
-    let defaults = UserDefaults.standard
-    guard !defaults.bool(forKey: doneKey) else { return }
-    let auxIDs = ["zrm": "aux-zrm", "flypy": "aux-flypy", "moqi": "aux-moqi"]
-    if let old = defaults.string(forKey: "NovaAux"), let id = auxIDs[old] {
-      defaults.set(id, forKey: "NovaAux")
-    }
-    defaults.set(true, forKey: doneKey)
-  }
-}
-
 // MARK: - 设置的「插件」页
 
 struct NovaPluginsTab: View {
   @ObservedObject private var store = NovaPluginStore.shared
+  @ObservedObject private var builder = NovaAuxBuilder.shared
   @State private var selection: String?
+  /// 等确认删除的插件。用 SwiftUI 的 alert：在设置窗口上弹成 sheet，一次只有一个；
+  /// NSAlert.runModal 在输入法进程里不会到最前面，点几下就叠几个。
+  @State private var pendingDelete: NovaPlugin?
 
   private var selected: NovaPlugin? { store.plugins.first { $0.key == selection } }
 
   var body: some View {
     VStack(alignment: .leading, spacing: 10) {
-      Text("插件只含码表数据（双拼方案、辅助码），不带程序。导入的插件放在设置文件夹的 plugins 里，和内置的同名时用导入的。")
+      Text("插件只含码表数据（双拼方案、辅助码），不带程序。打开的插件出现在「输入方式」里。导入的插件放在设置文件夹的 plugins 里，和内置的同名时用导入的。")
         .foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
       List(selection: $selection) {
         section("双拼方案", store.plugins.filter { $0.type == "shuangpin" })
@@ -144,7 +162,8 @@ struct NovaPluginsTab: View {
       .frame(minHeight: 260)
       HStack {
         Button("导入插件…") { choose() }.disabled(store.importing)
-        Button("删除") { confirmDelete() }.disabled(selected == nil || selected?.builtin == true)
+        Button("删除") { pendingDelete = selected }
+          .disabled(selected == nil || selected?.builtin == true || pendingDelete != nil)
         if store.importing {
           ProgressView().controlSize(.small)
           Text("正在校验…").foregroundColor(.secondary)
@@ -167,6 +186,18 @@ struct NovaPluginsTab: View {
     }
     .padding(8)
     .onAppear { store.reload() }
+    .alert("删除插件「\(pendingDelete?.name ?? "")」？", isPresented: Binding(
+      get: { pendingDelete != nil }, set: { if !$0 { pendingDelete = nil } }
+    ), presenting: pendingDelete) { plugin in
+      Button("删除", role: .destructive) {
+        store.delete(plugin)
+        selection = nil
+        pendingDelete = nil
+      }
+      Button("取消", role: .cancel) { pendingDelete = nil }
+    } message: { plugin in
+      Text(plugin.overrides ? "删除后回到内置的同名方案。" : "正在用它的话，会换回自然码。")
+    }
   }
 
   private func section(_ title: String, _ items: [NovaPlugin]) -> some View {
@@ -178,20 +209,31 @@ struct NovaPluginsTab: View {
   }
 
   private func row(_ plugin: NovaPlugin) -> some View {
-    VStack(alignment: .leading, spacing: 2) {
-      HStack(spacing: 6) {
-        Text(plugin.name).bold()
-        Text(plugin.builtin ? "内置" : plugin.overrides ? "已导入，替换内置" : "已导入")
-          .font(.caption).foregroundColor(.secondary)
-        if !plugin.version.isEmpty { Text(plugin.version).font(.caption).foregroundColor(.secondary) }
+    let inUse = plugin.usable && store.inUse(plugin)
+    return HStack(alignment: .top, spacing: 10) {
+      VStack(alignment: .leading, spacing: 2) {
+        HStack(spacing: 6) {
+          Text(plugin.name).bold()
+          Text(plugin.builtin ? "内置" : plugin.overrides ? "已导入，替换内置" : "已导入")
+            .font(.caption).foregroundColor(.secondary)
+          if !plugin.version.isEmpty { Text(plugin.version).font(.caption).foregroundColor(.secondary) }
+        }
+        Text("作者：\(plugin.author)　许可：\(plugin.license)").font(.caption).foregroundColor(.secondary)
+        if !plugin.source.isEmpty {
+          Text("来源：\(plugin.source)").font(.caption).foregroundColor(.secondary).lineLimit(2)
+        }
+        if inUse {
+          Text("正在使用，先在「输入方式」里换一个再关").font(.caption).foregroundColor(.secondary)
+        }
+        ForEach(plugin.problems, id: \.self) { problem in
+          Text(problem).font(.caption).foregroundColor(.red).fixedSize(horizontal: false, vertical: true)
+        }
       }
-      Text("作者：\(plugin.author)　许可：\(plugin.license)").font(.caption).foregroundColor(.secondary)
-      if !plugin.source.isEmpty {
-        Text("来源：\(plugin.source)").font(.caption).foregroundColor(.secondary).lineLimit(2)
-      }
-      ForEach(plugin.problems, id: \.self) { problem in
-        Text(problem).font(.caption).foregroundColor(.red).fixedSize(horizontal: false, vertical: true)
-      }
+      Spacer()
+      Toggle("", isOn: Binding(get: { inUse || store.isEnabled(plugin) }, set: { store.setEnabled(plugin, $0) }))
+        .toggleStyle(.switch)
+        .labelsHidden()
+        .disabled(inUse || !plugin.usable)
     }
     .padding(.vertical, 2)
   }
@@ -207,17 +249,5 @@ struct NovaPluginsTab: View {
     NSApp.activate(ignoringOtherApps: true)
     guard panel.runModal() == .OK else { return }
     for url in panel.urls { store.importPlugin(url) }
-  }
-
-  private func confirmDelete() {
-    guard let plugin = selected, !plugin.builtin else { return }
-    let alert = NSAlert()
-    alert.messageText = "删除插件「\(plugin.name)」？"
-    alert.informativeText = plugin.overrides ? "删除后回到内置的同名方案。" : "正在用它的话，会换回自然码。"
-    alert.addButton(withTitle: "删除")
-    alert.addButton(withTitle: "取消")
-    guard alert.runModal() == .alertFirstButtonReturn else { return }
-    store.delete(plugin)
-    selection = nil
   }
 }

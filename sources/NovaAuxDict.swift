@@ -24,9 +24,9 @@ import Foundation
 import SwiftUI
 
 extension NovaAux {
-  /// 设置里可选的辅助码：内置和导入的辅助码插件。
+  /// 设置里可选的辅助码：开着的辅助码插件（内置和导入的），外加正在用的。
   static var schemes: [(id: String, name: String, label: String)] {
-    NovaPluginStore.shared.usable("aux").map { (id: $0.id, name: $0.name, label: $0.label) }
+    NovaPluginStore.shared.choices("aux", current: scheme).map { (id: $0.id, name: $0.name, label: $0.label) }
   }
 
   static var name: String { schemes.first { $0.id == scheme }?.name ?? "自然码形码" }
@@ -244,19 +244,20 @@ final class NovaAuxBuilder: ObservableObject {
 
 struct NovaAuxSection: View {
   @ObservedObject private var builder = NovaAuxBuilder.shared
+  @ObservedObject private var store = NovaPluginStore.shared
   @State private var selection = NovaAux.scheme
 
   var body: some View {
     VStack(alignment: .leading, spacing: 10) {
       Text("辅助码").font(.headline)
-      Text("音节后面打两个大写字母（形码），在同音字里筛出想要的字。换了以后要在本机重新编译一次词库，约 20 秒。")
+      Text("音节后打两个大写字母筛字，全拼也能用（niRE、ni`re 都是「你」）。换了以后要在本机重新编译一次词库，约 20 秒。")
         .foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
       Picker("", selection: $selection) {
         ForEach(NovaAux.schemes, id: \.id) { Text($0.name).tag($0.id) }
       }
       .pickerStyle(.menu)
       .labelsHidden()
-      .frame(width: 220)
+      .fixedSize()
       .disabled(builder.running)
       .onChange(of: selection) { value in
         if value != NovaAux.scheme { builder.switchTo(value) }

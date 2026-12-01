@@ -18,17 +18,23 @@ enum NovaOptions {
   private static let layoutKey = "NovaLayout"
   private static let chosenKey = "NovaLayoutChosen"
 
-  // 输入方式：双拼方案都是插件（NovaPluginStore，内置的和导入的），全拼是 Nova 自己的，排在小鹤、微软、搜狗后面。
+  // 输入方式：双拼方案都是插件（NovaPluginStore，内置的和导入的），只列开着的和正在用的（「插件」页里开关）。
+  // 全拼是 Nova 自己的，总列出来，排在自然码、小鹤、微软、搜狗后面。
   // 设给 Rime 的是开关 zrm、quanpin 和会话属性 nova_layout（插件 id），见 all、properties。
   static let quanpin = (id: "quanpin", name: "全拼", hint: "可以只打声母，没打完也出候选")
   // 旧版的单选开关。lua 还认它们，这里一律设成关，免得和 nova_layout 打架。
   private static let legacyLayouts = ["flypy", "mspy", "sogou"]
 
   static var layouts: [(id: String, name: String, hint: String)] {
-    var list = NovaPluginStore.shared.usable("shuangpin").map { (id: $0.id, name: $0.name, hint: $0.description) }
-    let at = (list.firstIndex { $0.id == "sogou" }).map { $0 + 1 } ?? list.count
+    let current = layout
+    var list = NovaPluginStore.shared.choices("shuangpin", current: current)
+      .map { (id: $0.id, name: $0.name, hint: $0.description) }
+    if current == "zrm" && !list.contains(where: { $0.id == "zrm" }) {
+      list.insert((id: "zrm", name: "自然码双拼", hint: "Nova 的原生方案"), at: 0)
+    }
+    let classic = ["zrm", "flypy", "mspy", "sogou"]
+    let at = (list.lastIndex { classic.contains($0.id) }).map { $0 + 1 } ?? list.count
     list.insert(quanpin, at: at)
-    if !list.contains(where: { $0.id == "zrm" }) { list.insert((id: "zrm", name: "自然码双拼", hint: "Nova 的原生方案"), at: 0) }
     return list
   }
 
@@ -185,7 +191,7 @@ struct NovaSettingsView: View {
 
   var body: some View {
     TabView(selection: $tab) {
-      LayoutTab().tabItem { Text("输入方式") }.tag(Tab.layout)
+      LayoutTab(tab: $tab).tabItem { Text("输入方式") }.tag(Tab.layout)
       OptionsTab().tabItem { Text("选项") }.tag(Tab.options)
       NovaAppearanceTab().tabItem { Text("外观") }.tag(Tab.appearance)
       NovaPluginsTab().tabItem { Text("插件") }.tag(Tab.plugins)
@@ -197,17 +203,22 @@ struct NovaSettingsView: View {
   }
 }
 
+// 输入方式：打法（开着的双拼插件和全拼）、辅助码（开着的辅助码插件），更多方案在「插件」页打开。
+// 两个列表跟着插件的导入、删除、开关刷新（NovaPluginStore 是 ObservableObject）。
 private struct LayoutTab: View {
+  @Binding var tab: NovaSettingsView.Tab
+  @ObservedObject private var store = NovaPluginStore.shared
   @State private var layout = NovaOptions.layout
   private let firstRun = !NovaOptions.layoutChosen
 
   var body: some View {
-    VStack(alignment: .leading, spacing: 14) {
+    VStack(alignment: .leading, spacing: 12) {
       if firstRun {
         Text("欢迎使用 Nova").font(.title2).bold()
         Text("先选你习惯的打法。以后随时可以在菜单栏的 Nova 菜单 → 设置里改。")
           .foregroundColor(.secondary)
       }
+      Text("打法").font(.headline)
       ScrollView {
         Picker("", selection: $layout) {
           ForEach(NovaOptions.layouts, id: \.id) { item in
@@ -221,11 +232,19 @@ private struct LayoutTab: View {
         .labelsHidden()
         .frame(maxWidth: .infinity, alignment: .leading)
       }
-      .frame(maxHeight: 320)
+      // 方案少时按行数定高，多了再滚动。
+      .frame(height: min(CGFloat(NovaOptions.layouts.count) * 22 + 4, firstRun ? 150 : 200))
       .onChange(of: layout) { NovaOptions.layout = $0 }
-      Text("别的双拼方案可以在「插件」页导入。").foregroundColor(.secondary)
+      .onReceive(NotificationCenter.default.publisher(for: NovaOptions.changed)) { _ in layout = NovaOptions.layout }
       Text("试一下：选好后打「你好世界」。双拼和全拼学到的词互通，切换不会丢。")
         .foregroundColor(.secondary)
+      Divider()
+      NovaAuxSection()
+      Divider()
+      HStack {
+        Button("管理插件…") { tab = .plugins }
+        Text("更多方案在「插件」页打开").foregroundColor(.secondary)
+      }
       Spacer()
     }
     .frame(maxWidth: .infinity, alignment: .leading)
@@ -255,8 +274,6 @@ private struct OptionsTab: View {
         NovaHotkeySection()
         Divider()
         Text("中英切换：单按 Shift。").foregroundColor(.secondary)
-        Divider()
-        NovaAuxSection()
         Divider()
         NovaFrontendSection()
         Spacer()
@@ -363,7 +380,11 @@ private struct HelpTab: View {
     ("辅助码", [
       ("筛同音字", "音节后面打两个大写字母（形码），在同音字里筛出想要的字；也可以先按 ` 再打两个小写字母。"),
       ("全拼也能用", "全拼打完整个音节再接辅助码：niRE、ni`re 都是「你」。双拼也一样。"),
-      ("换辅助码", "默认自然码形码。「选项」里可以换成小鹤、墨奇、虎码、五笔等，「插件」页可以导入别的。")
+      ("换辅助码", "默认自然码形码，在「输入方式」页换。虎码、五笔、汉心等先在「插件」页打开，也可以导入别的。")
+    ]),
+    ("插件", [
+      ("打开、关掉", "「插件」页里每个双拼方案、辅助码都有开关，打开的才出现在「输入方式」里。正在用的关不掉。"),
+      ("导入", "双击 .novaplugin 文件，或在「插件」页点「导入插件…」。插件只含码表，不带程序。")
     ]),
     ("反馈问题", [
       ("导出日志", "设置 → 高级 →「导出日志」，桌面上会多一个「Nova-日志-日期.zip」，提 GitHub issue 时附上。"),

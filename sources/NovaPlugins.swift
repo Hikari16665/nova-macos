@@ -601,3 +601,71 @@ enum NovaPlugins {
     return out
   }
 }
+
+// MARK: - 开关
+
+/// 每个插件一个开关。关了的插件不出现在「输入方式」的选项里，文件照旧留着。
+/// 只记用户动过的（UserDefaults 的 NovaPluginsEnabled，id → 开/关）；没动过的：
+/// 内置插件按 defaultOn，导入的插件默认开（导入时也明确记成开）。
+/// 正在用的插件关不掉（NovaPluginStore 管），列表里也总会列出它。
+struct NovaPluginSwitches {
+  static let key = "NovaPluginsEnabled"
+  /// 默认开的内置插件：原来就有的四种双拼和三种辅助码。后加的内置方案默认关，在「插件」页打开。
+  static let defaultOn: Set<String> = ["zrm", "flypy", "mspy", "sogou", "aux-zrm", "aux-flypy", "aux-moqi"]
+
+  let defaults: UserDefaults
+
+  var choices: [String: Bool] {
+    var out = [String: Bool]()
+    for (id, value) in defaults.dictionary(forKey: Self.key) ?? [:] {
+      if let on = value as? Bool { out[id] = on }
+    }
+    return out
+  }
+
+  func isEnabled(_ id: String, builtin: Bool) -> Bool {
+    choices[id] ?? (builtin ? Self.defaultOn.contains(id) : true)
+  }
+
+  func set(_ id: String, _ on: Bool) {
+    var all = choices
+    all[id] = on
+    defaults.set(all, forKey: Self.key)
+  }
+
+  /// 删掉导入的插件后忘掉它的开关（有同 id 的内置插件时不动：开关归内置的）。
+  func forget(_ id: String) {
+    var all = choices
+    all[id] = nil
+    defaults.set(all, forKey: Self.key)
+  }
+}
+
+// MARK: - 升级迁移
+
+enum NovaPluginMigration {
+  static let doneKey = "NovaPluginsMigrated"
+  static let switchesKey = "NovaPluginsSwitchesMigrated"
+
+  /// 内置方案改成插件之前，打法存的是 zrm、flypy、mspy、sogou、quanpin，和插件 id 同名，原样保留；
+  /// 辅助码存的是 zrm、flypy、moqi，换成 aux- 开头的插件 id（双拼和辅助码的插件共用一个 id 空间，
+  /// 小鹤、自然码两边都有）。词库的生成标记（NovaAuxStamp）不动：表的内容没变。
+  /// 有了开关以后再做一步：正在用的打法和辅助码记成开，哪怕是默认关的新内置方案。
+  /// 两步各做一次，做完各记一个标记（第一步可能已经在没有开关的版本里做过了）。
+  static func run(_ defaults: UserDefaults = .standard) {
+    if !defaults.bool(forKey: doneKey) {
+      let auxIDs = ["zrm": "aux-zrm", "flypy": "aux-flypy", "moqi": "aux-moqi"]
+      if let old = defaults.string(forKey: "NovaAux"), let id = auxIDs[old] {
+        defaults.set(id, forKey: "NovaAux")
+      }
+      defaults.set(true, forKey: doneKey)
+    }
+    if !defaults.bool(forKey: switchesKey) {
+      let switches = NovaPluginSwitches(defaults: defaults)
+      for key in ["NovaLayout", "NovaAux"] {
+        if let id = defaults.string(forKey: key), id != "quanpin" { switches.set(id, true) }
+      }
+      defaults.set(true, forKey: switchesKey)
+    }
+  }
+}
