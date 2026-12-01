@@ -176,12 +176,9 @@ struct NovaPluginsTab: View {
       }
       if let message = store.message {
         ScrollView {
-          Text(message)
-            .foregroundColor(store.messageIsError ? .red : .secondary)
+          // 用 AppKit 的 NSTextField：SwiftUI 可选中的 Text 在 macOS 上内容变了不重绘（删除后还显示「已导入…」）。
+          StatusLabel(text: message, isError: store.messageIsError)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .textSelection(.enabled)
-            // 可选中的 Text 在 macOS 上内容变了不重绘（删除后还显示「已导入…」），按内容换 id 让它重建。
-            .id(message)
         }
         .frame(maxHeight: 90)
       }
@@ -251,5 +248,23 @@ struct NovaPluginsTab: View {
     NSApp.activate(ignoringOtherApps: true)
     guard panel.runModal() == .OK else { return }
     for url in panel.urls { store.importPlugin(url) }
+  }
+}
+
+/// 插件页底部的状态行：可选中、可换行，每次更新都直接改 stringValue。
+private struct StatusLabel: NSViewRepresentable {
+  let text: String
+  let isError: Bool
+
+  func makeNSView(context: Context) -> NSTextField {
+    let field = NSTextField(wrappingLabelWithString: text)
+    field.isSelectable = true
+    field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+    return field
+  }
+
+  func updateNSView(_ field: NSTextField, context: Context) {
+    if field.stringValue != text { field.stringValue = text }
+    field.textColor = isError ? .systemRed : .secondaryLabelColor
   }
 }
