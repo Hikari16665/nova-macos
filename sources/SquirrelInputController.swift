@@ -58,6 +58,7 @@ final class SquirrelInputController: IMKInputController {
     self.client ?= sender as? IMKTextInput
     if let app = client?.bundleIdentifier(), currentApp != app {
       currentApp = app
+      resetLMContext()
       updateAppOptions()
     }
 
@@ -236,6 +237,7 @@ final class SquirrelInputController: IMKInputController {
       client?.overrideKeyboard(withKeyboardNamed: keyboardLayout)
     }
     preedit = ""
+    resetLMContext()
     // 第一次切到 Nova：打开设置面板先选输入方式。
     if !NovaOptions.layoutChosen && !Self.welcomeShown {
       Self.welcomeShown = true
@@ -325,7 +327,14 @@ final class SquirrelInputController: IMKInputController {
         commit(string: raw.isEmpty ? String(cString: input) : raw)
         rimeAPI.clear_composition(session)
       }
+      resetLMContext()
     }
+  }
+
+  // 焦点切换、离开或强制结束输入时清空 nova_lm 的跨上屏上下文，避免旧语境串到下一次输入。
+  private func resetLMContext() {
+    guard session != 0 else { return }
+    rimeAPI.set_property(session, "nova_lm_reset", "1")
   }
 
   // 读 Rime 上下文的属性。没有这个属性，或者 4096 字节放不下时返回 nil。
