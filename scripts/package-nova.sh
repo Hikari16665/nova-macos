@@ -46,4 +46,7 @@ if [ -n "$IDENTITY" ] && [ -n "${NOVA_NOTARY_PROFILE:-}" ]; then
   xcrun notarytool submit "$PKG" --keychain-profile "$NOVA_NOTARY_PROFILE" --wait
   xcrun stapler staple "$PKG"
 fi
+# SHA256SUMS 和安装包一起传到 Release：nova-update 脚本按它校验下载。要在公证装订之后算。
+(cd "$OUT" && shasum -a 256 "$(basename "$PKG")" > SHA256SUMS)
 echo "安装包：${PKG}（$(du -h "$PKG" | cut -f1)）"
+echo "校验：${OUT}/SHA256SUMS（发布时和安装包一起上传）"
