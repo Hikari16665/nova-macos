@@ -185,10 +185,14 @@ enum NovaOptions {
     let layoutType = tablePlugin != nil ? "table" : ""
     let dictDirs = store.usable("dict").filter { store.isEnabled($0) }.map { $0.url.path + "/" }.joined(separator: "\n")
     let hookDirs = store.usable("hook").filter { store.isEnabled($0) }.map { $0.url.path + "/" }.joined(separator: "\n")
+    let phraseDirs = store.usable("phrase").filter { store.isEnabled($0) }.map { $0.url.path + "/" }.joined(separator: "\n")
+    let keymapDirs = store.usable("keymap").filter { store.isEnabled($0) }.map { $0.url.path + "/" }.joined(separator: "\n")
     return [("nova_layout", current), ("nova_layout_type", layoutType),
             ("nova_layout_dir", current == "zrm" || current == quanpin.id ? "" : dir),
             ("nova_dicts", dictDirs),
             ("nova_hooks", hookDirs),
+            ("nova_phrases_dirs", phraseDirs),
+            ("nova_keymap_dirs", keymapDirs),
             ("nova_overview_mode", overviewMode),
             ("nova_plugins_gen", String(NovaPluginStore.generation))]
   }

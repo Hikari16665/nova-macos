@@ -90,6 +90,34 @@ local function load_phrases(env)
     env.phrases = parse_phrases(content)
 end
 
+local function load_plugin_phrases(env)
+    local ctx = env.engine and env.engine.context
+    if not ctx then return end
+    local dirs = ctx:get_property("nova_phrases_dirs") or ""
+    local gen = ctx:get_property("nova_plugins_gen") or ""
+    local stamp = gen .. "\n" .. dirs
+    if stamp == env.plugin_stamp then return end
+    env.plugin_stamp = stamp
+    env.plugin_phrases = {}
+    if dirs == "" then return end
+    for dir in dirs:gmatch("[^\r\n]+") do
+        if dir ~= "" then
+            local file = io.open(dir .. "phrases.tsv", "r")
+            if file then
+                local content = file:read("a") or ""
+                file:close()
+                for code, list in pairs(parse_phrases(content)) do
+                    local dst = env.plugin_phrases[code]
+                    if not dst then dst = {}; env.plugin_phrases[code] = dst end
+                    for _, text in ipairs(list) do
+                        dst[#dst + 1] = text
+                    end
+                end
+            end
+        end
+    end
+end
+
 -- obq（表情）：常用 emoji 排在 /bq 原有的 ☻☺☹ 前面。先脸、再手势、心、节庆物件、花果动物，大致按使用频率。
 local EMOJI = {
     "😂", "🤣", "😭", "😊", "😁", "😅", "😆", "😄", "😀", "😃", "🙂", "🙃", "😉", "😍", "🥰", "😘", "😚", "😋", "😜", "😝", "😛",
@@ -130,8 +158,11 @@ end
 local function init(env)
     env.path = rime_api.get_user_data_dir() .. "/" .. PHRASE_FILE
     env.phrases = {}
+    env.plugin_phrases = {}
+    env.plugin_stamp = nil
     env.symbols = load_symbols(env.engine.schema.config)
     load_phrases(env)
+    load_plugin_phrases(env)
 end
 
 local function func(input, seg, env)
@@ -146,16 +177,21 @@ local function func(input, seg, env)
     end
     if not seg:has_tag("abc") then return end
     load_phrases(env)
+    load_plugin_phrases(env)
     local symbols = env.symbols[input] or {}
     -- 中英混输开着时，ok、on、of、os 这类英文词不出单字母符号表（ok 是 /k 的 ḱ ǩ…），off 不出 /ff（ﬀ），让英文当首选。
     -- 这些符号仍可以用 /k、/ff 打出来。
     if (#input == 2 or input == "off") and env.engine.context:get_option("english") and english.has(input) then symbols = {} end
-    for _, texts in ipairs({ env.phrases[input] or {}, symbols }) do
+    local seen = {}
+    for _, texts in ipairs({ env.phrases[input] or {}, env.plugin_phrases[input] or {}, symbols }) do
         for _, text in ipairs(texts) do
-            local cand = Candidate("nova_phrase", seg.start, seg._end, text, "")
-            -- 排在拼音整句前面：候选先比覆盖的长度，再比 quality。
-            cand.quality = 1000
-            yield(cand)
+            if not seen[text] then
+                seen[text] = true
+                local cand = Candidate("nova_phrase", seg.start, seg._end, text, "")
+                -- 排在拼音整句前面：候选先比覆盖的长度，再比 quality。
+                cand.quality = 1000
+                yield(cand)
+            end
         end
     end
 end
