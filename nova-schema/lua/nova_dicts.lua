@@ -11,6 +11,7 @@ local MAX_PER_CODE = 20
 local py2zrm = nil
 local loaded_stamp = nil
 local by_code = {}
+local word_set = {}
 local has_words = false
 
 local function find_file(name)
@@ -67,6 +68,7 @@ function M.sync(ctx)
     if stamp == loaded_stamp then return false end
     loaded_stamp = stamp
     by_code = {}
+    word_set = {}
     has_words = false
     if dirs == "" then return true end
     local merged = {}
@@ -75,7 +77,10 @@ function M.sync(ctx)
     end
     for code, slot in pairs(merged) do
         local list = {}
-        for word, weight in pairs(slot) do list[#list + 1] = { word, weight } end
+        for word, weight in pairs(slot) do
+            list[#list + 1] = { word, weight }
+            word_set[word] = true
+        end
         table.sort(list, function(a, b) return a[2] > b[2] or (a[2] == b[2] and a[1] < b[1]) end)
         while #list > MAX_PER_CODE do table.remove(list) end
         by_code[code] = list
@@ -90,6 +95,27 @@ end
 
 function M.lookup(code)
     return has_words and by_code[code] or nil
+end
+
+function M.has_word(word)
+    return has_words and word_set[word] == true or false
+end
+
+-- tokens[from..to] 中是否有任意连续音节段命中词库插件（命中时走 decode/sentences，让词库词参与首选）。
+function M.matches_tokens(tokens, max_len, from, to)
+    if not has_words then return false end
+    local lim = max_len or 8
+    local lo, hi = from or 1, to or #tokens
+    for i = lo, hi do
+        local zrm = ""
+        for j = i, math.min(hi, i + lim - 1) do
+            local t = tokens[j]
+            if #t < 2 or not t:sub(1, 2):match("^[a-z][a-z]$") then break end
+            zrm = zrm .. t:sub(1, 2)
+            if by_code[zrm] then return true end
+        end
+    end
+    return false
 end
 
 return M

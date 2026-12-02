@@ -487,7 +487,7 @@ end
 local function decode(env, tokens, first, last)
     local key = table.concat(tokens, "", first, last)
     local want = last - first + 1
-    local fuzzy = fuzzy_readable(env, tokens, first, last)
+    local fuzzy = fuzzy_readable(env, tokens, first, last) or dicts.matches_tokens(tokens, MAX_WORD_SYLLABLES, first, last)
     if not fuzzy then
         local text = translated(env, key, want)
         if text then return text end
@@ -506,7 +506,7 @@ end
 local function decode_after(env, tokens, first, last, prefix)
     local key = table.concat(tokens, "", first, last)
     local want = last - first + 1
-    local fuzzy = fuzzy_readable(env, tokens, first, last)
+    local fuzzy = fuzzy_readable(env, tokens, first, last) or dicts.matches_tokens(tokens, MAX_WORD_SYLLABLES, first, last)
     if not fuzzy then
         local text = translated(env, key, want, prefix, 100)
         if text then return text:sub(#prefix + 1) end
@@ -589,12 +589,20 @@ local function split_blocks(env, tokens, first, last, text, blocks)
     while i <= last do
         local by_length = words_from(env, tokens, i)
         local length = 1
-        for try = math.min(MAX_BLOCK_SYLLABLES, last - i + 1), 2, -1 do
-            local piece = char_sub(text, i - first + 1, i - first + try)
-            for _, word in ipairs(by_length[try] or {}) do
-                if word[1] == piece then length = try; break end
+        if dicts.has_any() then
+            for try = math.min(MAX_WORD_SYLLABLES, last - i + 1), 2, -1 do
+                local piece = char_sub(text, i - first + 1, i - first + try)
+                if piece and dicts.has_word(piece) then length = try; break end
             end
-            if length > 1 then break end
+        end
+        if length == 1 then
+            for try = math.min(MAX_BLOCK_SYLLABLES, last - i + 1), 2, -1 do
+                local piece = char_sub(text, i - first + 1, i - first + try)
+                for _, word in ipairs(by_length[try] or {}) do
+                    if word[1] == piece then length = try; break end
+                end
+                if length > 1 then break end
+            end
         end
         local piece = char_sub(text, i - first + 1, i - first + length)
         blocks[#blocks + 1] = { pinned = false, first = i, last = i + length - 1, text = piece }
@@ -1066,8 +1074,8 @@ local function serialize(env, blocks, tokens, offsets, focus, ages, cursor_sylla
         if block.overview then flags = flags .. "o" end
         if block.uncertain then flags = flags .. "u" end
         if block.frozen then flags = flags .. "s" end
-        -- 块的文字是用户改过、记进用户词库的词（nova_picked）：nova_lm_filter 不改它（nova-macos#19）。
-        if picked.has(block.text) then flags = flags .. "w" end
+        -- 块的文字是用户改过（nova_picked）或来自启用的词库插件（nova_dicts）：nova_lm_filter 不改它。
+        if picked.has(block.text) or dicts.has_word(block.text) then flags = flags .. "w" end
         local from, to = offsets[block.first], offsets[block.last] + #tokens[block.last]
         flags = flags .. "a" .. (ages[from .. ":" .. to .. ":" .. block.text] or 0)
         local fields = { flags, tostring(offsets[block.first]), tostring(offsets[block.last] + #tokens[block.last]),
@@ -1304,10 +1312,11 @@ local function build_tree(env, tokens, seg, cand, stop, partial)
     -- 焦点移上去文字就变回解码器的写法，移开又变回去。
     if open_from then context:set_property("nova_open_from", "") end
     local input = context.input:sub(seg._start + 1, seg._end)
-    local frozen = frozen_lines(previous, same_input or stop ~= seg._end, open_from,
-                                context:get_property("nova_bounds_used"), input)
+    local dict_hit = dicts.matches_tokens(tokens, MAX_WORD_SYLLABLES)
+    local frozen = dict_hit and "" or frozen_lines(previous, same_input or stop ~= seg._end, open_from,
+                                                   context:get_property("nova_bounds_used"), input)
     local pins = parse_pins(env, tokens, offsets, input, frozen)
-    local default_text = utf8.len(cand.text) == #tokens and cand.text or nil
+    local default_text = not dict_hit and utf8.len(cand.text) == #tokens and cand.text or nil
     local spans = default_text and decoder_spans(cand, tokens)
     -- nova_redecode：`起:止:输入`，nova_tree_keys 伸缩块时写，输入变了就失效。
     local redecode
