@@ -430,6 +430,7 @@ class NovaLmFilter : public rime::Filter {
       config->GetInt("nova_lm/beam", &beam_);
       config->GetInt("nova_lm/threads", &threads_);
       config->GetInt("nova_lm/context", &context_chars_);
+      config->GetInt("nova_lm/context_timeout", &context_timeout_);
       config->GetBool("nova_lm/drop_orange_context", &drop_orange_);
       config->GetBool("nova_lm/repick", &repick_);
       config->GetDouble("nova_lm/repick_tau", &repick_tau_);
@@ -466,19 +467,15 @@ class NovaLmFilter : public rime::Filter {
     commit_ =engine_->context()->commit_notifier().connect([this](rime::Context *ctx) {
       // Orange blocks committed unchanged stay out of the context: a wrong word there makes GPT-2
       // sure of the same wrong word the next time it is typed (两代 for 两袋).
+      auto now = std::chrono::steady_clock::now();
+      expire_history(ctx, now, false);
       u32string text = decode(ctx->GetCommitText());
       vector<bool> drop(text.size(), false);
       size_t at = shown_top_.empty() ? u32string::npos : text.rfind(shown_top_);
       if (drop_orange_ && at != u32string::npos)
         for (auto [a, b] : shown_orange_)
           for (size_t i = a; i < b; i++) drop[at + i] = true;
-      shown_top_.clear();
-      shown_orange_.clear();
-      last_ages_.clear();
-      last_marks_.clear();
-      prev_top_.clear();
-      last_top_.clear();
-      prev_input_.clear();
+      reset_transient_state();
       u32string dropped;
       for (size_t i = 0; i < text.size(); i++) {
         char32_t c = text[i];
@@ -490,6 +487,7 @@ class NovaLmFilter : public rime::Filter {
         history_.push_back(c);
       }
       if (history_.size() > 256) history_.erase(0, history_.size() - 256);
+      last_commit_time_ = history_.empty() ? std::chrono::steady_clock::time_point{} : now;
       if (log_on()) {
         size_t from = history_.size() > (size_t)context_chars_ ? history_.size() - context_chars_ : 0;
         log_line("commit\t" + ctx->GetCommitText() + "\tcontext=" + encode(history_.substr(from)) +
@@ -507,24 +505,30 @@ class NovaLmFilter : public rime::Filter {
 
   rime::an<rime::Translation> Apply(rime::an<rime::Translation> translation, rime::CandidateList *candidates) override {
     if (!enabled_) return translation;
-    auto m = ready();
     rime::Context *ctx = engine_->context();
-    if (!m || !ctx) {
-      if (ctx && log_on()) log_line("key\t" + ctx->input() + "\tmodel not ready");
+    if (!ctx) return translation;
+    auto t0 = std::chrono::steady_clock::now();
+    bool history_changed = expire_history(ctx, t0, true);
+    auto m = ready();
+    if (!m) {
+      if (log_on()) log_line("key\t" + ctx->input() + "\tmodel not ready");
       return translation;
     }
     announce(ctx);
-    auto t0 = std::chrono::steady_clock::now();
     if (debug_) {  // tests set the left context directly
       string forced = ctx->get_property("nova_lm_history");
       if (!forced.empty()) {
         history_.clear();
         for (char32_t c : decode(forced == "-" ? "" : forced))
           if (c != U' ' && c != U'\t' && c != U'\n' && c != U'\u3000') history_.push_back(c);
+        last_commit_time_ = history_.empty() ? std::chrono::steady_clock::time_point{} : t0;
         ctx->set_property("nova_lm_history", "");
-        std::lock_guard<std::mutex> lock(g_mutex);
-        prepare(*m);
+        history_changed = true;
       }
+    }
+    if (history_changed && context_chars_ > 0) {
+      std::lock_guard<std::mutex> lock(g_mutex);
+      prepare(*m);
     }
     // Take the first candidate and the whole sentences after it; nova_sentences writes the tree
     // while yielding the first one.
@@ -629,6 +633,34 @@ class NovaLmFilter : public rime::Filter {
     if (c >= U'A' && c <= U'Z') c += 32;  // the BERT tokenizer lowercases
     auto it = m.vocab.find(c);
     return it == m.vocab.end() ? m.unk : it->second;
+  }
+
+  void reset_transient_state() {
+    shown_top_.clear();
+    shown_orange_.clear();
+    last_ages_.clear();
+    last_marks_.clear();
+    prev_top_.clear();
+    last_top_.clear();
+    prev_input_.clear();
+  }
+
+  // Consumes explicit nova_lm_reset or idle timeout. Returns true if history_ was non-empty and cleared.
+  bool expire_history(rime::Context *ctx, std::chrono::steady_clock::time_point now, bool reset_transient) {
+    const char *reason = nullptr;
+    if (ctx && !ctx->get_property("nova_lm_reset").empty()) {
+      ctx->set_property("nova_lm_reset", "");
+      if (reset_transient) reset_transient_state();
+      if (!history_.empty()) reason = "reset";
+    } else if (context_timeout_ > 0 && !history_.empty() && last_commit_time_.time_since_epoch().count() > 0 &&
+               now - last_commit_time_ >= std::chrono::seconds(context_timeout_)) {
+      reason = "timeout";
+    }
+    if (!reason) return false;
+    history_.clear();
+    last_commit_time_ = {};
+    if (log_on()) log_line(string("context reset\t") + reason);
+    return true;
   }
 
   // Put [CLS] + the last context characters in the KV cache, unless they are already there.
@@ -1463,7 +1495,7 @@ class NovaLmFilter : public rime::Filter {
   string model_file_ = "nova_lm/gpt2.gguf", charmap_file_ = "nova_lm/charmap.tsv", rare_file_ = "nova_rare.txt";
   string lexicon_file_ = "nova_lexicon.txt";  // same file nova_sentences.lua reads
   double tau_ = 0.075;
-  int sentences_ = 5, beam_ = 5, threads_ = 4, context_chars_ = 30;
+  int sentences_ = 5, beam_ = 5, threads_ = 4, context_chars_ = 30, context_timeout_ = 60;
   bool drop_orange_ = true;  // nova_lm/drop_orange_context
   bool repick_ = false, repick_frozen_ = false;
   double repick_tau_ = 0.2;
@@ -1480,6 +1512,7 @@ class NovaLmFilter : public rime::Filter {
   size_t last_syllables_ = 0;
   rime::connection commit_;
   u32string history_;
+  std::chrono::steady_clock::time_point last_commit_time_{};
   // The first sentence of the last key and its orange blocks (offsets into it), for the commit.
   u32string shown_top_;
   vector<std::pair<size_t, size_t>> shown_orange_;
