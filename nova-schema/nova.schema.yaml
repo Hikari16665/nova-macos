@@ -167,6 +167,8 @@ nova_lm:
   enabled: true
   repick: true
   repick_tau: 0.2
+  # 整段少于这么多音节时不重选首选（单字、双字词交给词库和用户词库，照常标橙给备选）。设成 0 或 1 恢复全部重选。
+  repick_min_syllables: 3
   model: nova_lm/gpt2.gguf
   charmap: nova_lm/charmap.tsv
   # 多音字每个读音的占比。占比不到文件首行 rare_share 的是冷僻读音（从 zòng、能 nài），重选不换成它们；
