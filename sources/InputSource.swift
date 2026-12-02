@@ -131,6 +131,8 @@ final class SquirrelInstaller {
   func loginSetup() {
     let log = Self.installLog
     log("login-setup start, prefs=\(inEnabledPrefs()) listed=\(isListed())")
+    // 下面选中 Nova 以后、引导打开之前，别的 app 里第一次切到 Nova 不弹选打法的窗口（引导会问）。
+    UserDefaults.standard.set(Date(), forKey: NovaGuideLauncher.openingKey)
     Thread.sleep(forTimeInterval: 3)
     for round in 1...6 {
       let registered = register()
@@ -152,6 +154,8 @@ final class SquirrelInstaller {
       if prefs { break }
     }
     log("login-setup done, prefs=\(inEnabledPrefs())")
+    // 选好 Nova 以后打开使用引导：新装打开全部，升级只看新功能（NovaGuideLauncher.swift）。
+    NovaGuideLauncher.afterLoginSetup(log: log)
   }
 
   // Installer.app 或命令行 installer 还在跑。

@@ -1,0 +1,241 @@
+{
+  "format": 1,
+  "title": "Nova 星语 使用引导",
+  "baselineVersion": "1.0.5.4",
+  "links": {
+    "qq": "1130358110",
+    "issues": {
+      "mac": "https://github.com/nova-ime/nova-macos/issues",
+      "win": "https://github.com/nova-ime/nova-windows/issues"
+    }
+  },
+  "keyNames": {
+    "space": "空格",
+    "shift": "Shift",
+    "tab": "Tab",
+    "enter": "回车",
+    "backspace": "Delete",
+    "escape": "Esc",
+    "left": "←",
+    "right": "→",
+    "up": "↑",
+    "down": "↓",
+    "bracketleft": "[",
+    "bracketright": "]",
+    "comma": ",",
+    "period": ".",
+    "semicolon": ";",
+    "grave": "`",
+    "digit": "1–9"
+  },
+  "hotkeys": {
+    "focus": {
+      "tab": {"prev": "shift+tab", "next": "tab"},
+      "plain": {"prev": "left", "next": "right"},
+      "alt": {"prev": "alt+left", "next": "alt+right"},
+      "shift": {"prev": "shift+left", "next": "shift+right"}
+    },
+    "letter": {
+      "plain": {"prev": "left", "next": "right"},
+      "alt": {"prev": "alt+left", "next": "alt+right"},
+      "shift": {"prev": "shift+left", "next": "shift+right"}
+    },
+    "syllable": {
+      "plain": {"prev": "left", "next": "right"},
+      "alt": {"prev": "alt+left", "next": "alt+right"},
+      "shift": {"prev": "shift+left", "next": "shift+right"}
+    },
+    "resize": {
+      "brackets": {"prev": "bracketleft", "next": "bracketright"},
+      "comma": {"prev": "comma", "next": "period"}
+    }
+  },
+  "hotkeyDefaults": {"focus": "tab", "letter": "plain", "syllable": "alt", "resize": "brackets"},
+  "auxFallback": {"name": "自然码形码", "codes": {"你": "re", "诗": "ys"}},
+  "steps": [
+    {
+      "id": "layout",
+      "kind": "layout",
+      "since": "1.0.0",
+      "title": "欢迎使用 Nova 星语",
+      "body": [
+        "Nova 是整句输入法：一口气把整句的拼音打完，按空格，整句上屏。打错了、选错了，在上屏前就能改。",
+        "接下来几步，每一步都要你亲手打一遍，打对了才算完成。大约 5 分钟，也可以随时跳过。",
+        "先选你习惯的打法。下面所有例子都会按你选的打法给出要按的键。以后在菜单栏的 Nova 菜单或设置里随时能改。"
+      ]
+    },
+    {
+      "id": "sentence",
+      "kind": "practice",
+      "since": "1.0.0",
+      "title": "整句盲打，空格上屏",
+      "body": [
+        "不用打一个词看一眼。整句打完，Nova 会结合上下文挑字，按空格整句上屏。",
+        "输入框里显示的是候选，面板里是你打的字母。"
+      ],
+      "example": {"keys": "{keys:jin tian tian qi hen hao}", "result": "今天天气很好"},
+      "tasks": [
+        {
+          "id": "type",
+          "text": "打 {keys:jin tian tian qi hen hao}（今天天气很好），然后按 {key:space}。",
+          "done": [{"kind": "commit_contains", "text": "今天天气很好"}]
+        }
+      ]
+    },
+    {
+      "id": "colors",
+      "kind": "practice",
+      "since": "1.0.0",
+      "title": "看颜色改词",
+      "body": [
+        "候选面板里的词会带颜色，告诉你哪里值得看一眼。",
+        "按数字直接换成下面列出的备选；; 等于 1。"
+      ],
+      "legend": [
+        {"color": "purple", "text": "紫色：Nova 结合上下文替你改过的词"},
+        {"color": "orange", "text": "橙色：多半是打错了键，备选是改一个键后的写法"},
+        {"color": "blue", "text": "蓝色：有把握"},
+        {"color": "green", "text": "绿色：你选过的词，还能再改"}
+      ],
+      "example": {"keys": "{keys:jin tian tian qi*o hen hao}", "then": ["1", "{key:space}"], "result": "今天天气很好", "note": "故意把「气」打错一个键，按 1 换成备选"},
+      "tasks": [
+        {
+          "id": "fix",
+          "text": "打 {keys:jin tian tian qi*o hen hao}——「气」故意打错了一个键（应为 {keys:qi}）。面板里出现橙色，按 1 换成备选「天气很好」（备选排第几就按几），再按 {key:space}，上屏「今天天气很好」。",
+          "hint": "按错了没关系：按 {key:escape} 清掉重打。",
+          "done": [{"kind": "commit_contains", "text": "今天天气很好"}]
+        }
+      ]
+    },
+    {
+      "id": "cursor",
+      "kind": "practice",
+      "since": "1.0.0",
+      "title": "移光标改错",
+      "body": [
+        "上屏前可以在整句里走动：黄底的是焦点词，按 {key:down} {key:up} 或数字换掉它。",
+        "{hotkey:focus.next} {hotkey:focus.prev} 按词跳，{hotkey:letter.prev} {hotkey:letter.next} 逐个字母移，{hotkey:resize.prev} {hotkey:resize.next} 调整焦点词的切分。这些键可以在设置 → 选项里换，这里显示的是你现在用的。"
+      ],
+      "tasks": [
+        {
+          "id": "focus",
+          "text": "打 {keys:wo xiang qu bei jing}（我想去北京），先别上屏：按 {hotkey:focus.next} 把焦点移到「北京」，换成「背景」，再按 {key:space}，上屏「我想去背景」。",
+          "done": [
+            {"kind": "commit_contains", "text": "我想去背景"},
+            {"kind": "key_while_composing", "keys": ["focus.next", "focus.prev"]}
+          ]
+        },
+        {
+          "id": "letter",
+          "text": "打 {keys:jin tian tian qi hen*j hao}——「很」打错了（应为 {keys:hen}）。按 {hotkey:letter.prev} 移到打错的字母后面，按 {key:backspace} 删掉，补上正确的键，再按 {key:space}，上屏「今天天气很好」。",
+          "done": [
+            {"kind": "commit_contains", "text": "今天天气很好"},
+            {"kind": "key_while_composing", "keys": ["letter.prev", "letter.next"]}
+          ]
+        },
+        {
+          "id": "resize",
+          "text": "随便打一句，比如 {keys:wo men yi qi qu chi fan ba}（我们一起去吃饭吧），按 {hotkey:resize.next} 把右边一个字并进焦点词，按 {hotkey:resize.prev} 让出去，看看候选怎么变，然后上屏。",
+          "done": [
+            {"kind": "key_while_composing", "keys": ["resize.prev", "resize.next"]},
+            {"kind": "commit_any_of", "items": ["我", "们", "吃", "饭"]}
+          ]
+        }
+      ]
+    },
+    {
+      "id": "aux",
+      "kind": "practice",
+      "since": "1.0.5.5",
+      "title": "辅助码",
+      "body": [
+        "音节后面接两个大写字母（{auxname}），在同音字里直接筛出想要的字；也可以先按 {key:grave} 再打两个小写字母。",
+        "全拼也能用：打完整个音节再接辅助码，{code:ni}{aux:你}、{code:ni}{auxtick:你} 都是「你」。"
+      ],
+      "example": {"keys": "{keys:shi}{aux:诗}", "result": "诗"},
+      "tasks": [
+        {
+          "id": "shi",
+          "text": "「shi」的同音字很多。打 {keys:shi}{aux:诗}（大写字母按住 Shift 打），上屏「诗」。",
+          "done": [{"kind": "commit_contains", "text": "诗"}]
+        }
+      ]
+    },
+    {
+      "id": "symbols",
+      "kind": "practice",
+      "since": "1.0.0",
+      "title": "符号和日期",
+      "body": [
+        "o 加类别拼音的首字母，出一整页符号：{code:oszq} 圈号数字，{code:ojt} 箭头，{code:osx} 数学，{code:orq} 日期，{code:obq} 表情。不管用哪种打法，这些编码都一样。",
+        "时间是 {code:osj}，星期是 {code:oxq}；也可以打 /szq、/jt 这样的写法。"
+      ],
+      "tasks": [
+        {"id": "szq", "text": "打 {code:oszq}，选一个圈号数字（如 ①）。", "done": [{"kind": "commit_any_of", "set": "oszq"}]},
+        {"id": "jt", "text": "打 {code:ojt}，选一个箭头。", "done": [{"kind": "commit_any_of", "set": "ojt"}]},
+        {"id": "sx", "text": "打 {code:osx}，选一个数学符号。", "done": [{"kind": "commit_any_of", "set": "osx"}]},
+        {"id": "rq", "text": "打 {code:orq}，上屏今天的日期。", "done": [{"kind": "commit_date"}]},
+        {"id": "bq", "text": "打 {code:obq}，选一个表情。", "done": [{"kind": "commit_any_of", "set": "obq"}]}
+      ]
+    },
+    {
+      "id": "english",
+      "kind": "practice",
+      "since": "1.0.0",
+      "title": "中英文",
+      "body": [
+        "单按一下 {key:shift} 切到英文，再按一下切回中文。",
+        "打开「中英混输」后（默认开着），英文单词不用切换，直接打就出英文。"
+      ],
+      "tasks": [
+        {
+          "id": "shift",
+          "text": "按一下 {key:shift} 切到英文，打 hello，再按一下 {key:shift} 切回中文。",
+          "done": [{"kind": "shift_tap"}, {"kind": "commit_contains", "text": "hello"}]
+        },
+        {
+          "id": "mixed",
+          "text": "不切换，直接打 github，按 {key:space}。",
+          "requiresOption": "english",
+          "disabledHint": "「中英混输」现在关着，在设置 → 选项里打开后再练这一项。",
+          "done": [{"kind": "commit_contains", "text": "github"}]
+        }
+      ]
+    },
+    {
+      "id": "plugins",
+      "kind": "info",
+      "since": "1.0.5.5",
+      "whatsNew": "only",
+      "title": "新：插件",
+      "body": [
+        "设置里新增「插件」页：智能ABC、首道、紫光、拼音加加、国标、蓝天、大牛等双拼方案，虎码、五笔、汉心等辅助码都在这里打开。",
+        "打开的方案才出现在「输入方式」里。也可以双击 .novaplugin 文件导入别的方案。"
+      ],
+      "actions": [{"id": "open_settings", "arg": "plugins", "title": "打开「插件」页"}]
+    },
+    {
+      "id": "help",
+      "kind": "info",
+      "since": "1.0.0",
+      "whatsNew": "always",
+      "title": "遇到问题",
+      "body": [
+        "打不出字、候选不对、卡顿：先点「导出日志」，桌面上会多一个「Nova-日志-日期.zip」。日志里出现的词、家目录路径和机器名会被抹掉；用户词库和打过的字不导出。",
+        "然后到 GitHub 提 issue，把 zip 拖进去；或者加 QQ 群 {qq} 问。",
+        "这份引导以后在菜单栏的 Nova 菜单和设置 →「使用说明」里都能再打开（「使用引导」）。"
+      ],
+      "actions": [
+        {"id": "export_logs", "title": "导出日志"},
+        {"id": "copy_qq", "title": "复制 QQ 群号"},
+        {"id": "open_issues", "title": "打开 GitHub issues"}
+      ]
+    }
+  ],
+  "symbolSets": {
+    "oszq": ["⓪", "①", "②", "③", "④", "⑤", "⑥", "⑦", "⑧", "⑨", "⑩", "⑪", "⑫", "⑬", "⑭", "⑮", "⑯", "⑰", "⑱", "⑲", "⑳", "㉑", "㉒", "㉓", "㉔", "㉕", "㉖", "㉗", "㉘", "㉙", "㉚", "㉛", "㉜", "㉝", "㉞", "㉟", "㊱", "㊲", "㊳", "㊴", "㊵", "㊶", "㊷", "㊸", "㊹", "㊺", "㊻", "㊼", "㊽", "㊾", "㊿", "⓿", "❶", "❷", "❸", "❹", "❺", "❻", "❼", "❽", "❾", "❿", "⓫", "⓬", "⓭", "⓮", "⓯", "⓰", "⓱", "⓲", "⓳", "⓴"],
+    "ojt": ["↑", "↓", "←", "→", "↕", "↔", "↖", "↗", "↙", "↘", "↚", "↛", "↮", "↜", "↝", "↞", "↟", "↠", "↡", "↢", "↣", "↤", "↥", "↦", "↧", "↨", "↩", "↪", "↫", "↬", "↭", "↯", "↰", "↱", "↲", "↳", "↴", "↵", "↶", "↷", "↸", "↹", "↺", "↻", "↼", "↽", "↾", "↿", "⇀", "⇁", "⇂", "⇃", "⇄", "⇅", "⇆", "⇇", "⇈", "⇉", "⇊", "⇋", "⇌", "⇐", "⇍", "⇑", "⇒", "⇏", "⇓", "⇔", "⇎", "⇕", "⇖", "⇗", "⇘", "⇙", "⇚", "⇛", "⇜", "⇝", "⇞", "⇟", "⇠", "⇡", "⇢", "⇣", "⇤", "⇥", "⇦", "⇧", "⇨", "⇩", "⇪", "⇫", "⇬", "⇭", "⇮", "⇯", "⇰", "⇱", "⇲", "⇳", "⇴", "⇵", "⇶", "⇷", "⇸", "⇹", "⇺", "⇻", "⇼", "⇽", "➔", "➘", "➙", "➚", "➛", "➜", "➝", "➞", "➟", "➠", "➡", "➢", "➣", "➤", "➥", "➦", "➧", "➨", "➩", "➪", "➫", "➬", "➭", "➮", "➱", "➲", "➳", "➴", "➵", "➶", "➷", "➸", "➹", "➺", "➻", "➼", "➽", "➾"],
+    "osx": ["±", "÷", "×", "∈", "∏", "∑", "－", "＋", "＜", "≮", "＝", "≠", "＞", "≯", "∕", "√", "∝", "∞", "⟨", "⟩", "∟", "∠", "∥", "∧", "∨", "∩", "∪", "∫", "∮", "∴", "∵", "∷", "∽", "≈", "≌", "≒", "≡", "≤", "≥", "≦", "≧", "⊕", "⊙", "⊥", "⊿", "㏑", "㏒"],
+    "obq": ["😂", "🤣", "😭", "😊", "😁", "😅", "😆", "😄", "😀", "😃", "🙂", "🙃", "😉", "😍", "🥰", "😘", "😚", "😋", "😜", "😝", "😛", "🤪", "🤗", "🤭", "🤔", "🤨", "🧐", "😏", "😌", "😎", "🥳", "🤩", "😇", "🥺", "😢", "😥", "😓", "😔", "😞", "😟", "😕", "🙁", "☹️", "😣", "😖", "😫", "😩", "😤", "😠", "😡", "🤬", "😱", "😨", "😰", "😳", "😲", "😮", "😯", "😬", "🙄", "😒", "😑", "😐", "😶", "🤐", "🥱", "😴", "🤤", "😪", "🥴", "🤢", "🤮", "🤧", "😷", "🤒", "🥵", "🥶", "😈", "💀", "💩", "🤡", "👻", "🙈", "🙉", "🙊", "😹", "😻", "👍", "👎", "👌", "👏", "🙏", "🤝", "💪", "👊", "✊", "✌️", "🤞", "🤟", "🤘", "🤙", "👋", "🙌", "👐", "🤲", "👉", "👈", "👆", "👇", "☝️", "✋", "🫡", "🤦", "🤷", "🙋", "🙇", "💃", "🏃", "❤️", "🧡", "💛", "💚", "💙", "💜", "🖤", "🤍", "💔", "💕", "💞", "💓", "💗", "💖", "💘", "💝", "💋", "🎉", "🎊", "🎈", "🎁", "🎂", "🧧", "🏮", "🧨", "🔥", "✨", "🌟", "⭐", "💯", "💥", "💦", "💤", "💰", "👀", "👑", "✅", "❌", "❗", "❓", "⚡", "☀️", "🌙", "🌈", "🌹", "🌸", "🌺", "🌻", "🌷", "🍀", "🍉", "🍎", "🍓", "🍺", "🍻", "☕", "🍵", "🐶", "🐱", "🐰", "🐼", "🐷", "🐮", "🐯", "🐲", "🦋", "🀄", "☻", "☺", "☹"]
+  }
+}

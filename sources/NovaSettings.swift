@@ -404,6 +404,11 @@ private struct HelpTab: View {
   var body: some View {
     ScrollView {
       VStack(alignment: .leading, spacing: 16) {
+        // 使用引导：一步步带着打一遍（NovaGuideLauncher.swift）。
+        HStack {
+          Button("使用引导…") { NovaGuideLauncher.open() }
+          Text("跟着例子亲手打一遍：整句、改错、辅助码、符号。").foregroundColor(.secondary)
+        }
         ForEach(sections, id: \.0) { section in
           VStack(alignment: .leading, spacing: 6) {
             Text(section.0).font(.headline)

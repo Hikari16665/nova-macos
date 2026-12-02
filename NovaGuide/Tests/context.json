@@ -1,0 +1,16 @@
+{
+  "appVersion": "1.0.5.5",
+  "aux": {"id": "aux-flypy", "name": "小鹤形码", "table": "@TMP@/aux.tsv"},
+  "hotkeys": {"focus": "alt", "letter": "shift", "resize": "comma", "syllable": "plain"},
+  "layout": "flypy",
+  "layoutChosen": true,
+  "layouts": [
+    {"hint": "Nova 的原生方案", "id": "zrm", "keys": "@PLUGINS@/zrm/keys.tsv", "name": "自然码双拼"},
+    {"hint": "", "id": "flypy", "keys": "@PLUGINS@/flypy/keys.tsv", "name": "小鹤双拼"},
+    {"hint": "可以只打声母，没打完也出候选", "id": "quanpin", "name": "全拼"}
+  ],
+  "mode": "whatsnew",
+  "novaExecutable": "/Library/Input Methods/NovaSquirrel.app/Contents/MacOS/Squirrel",
+  "options": {"english": false, "quanpin_partial": false},
+  "since": "1.0.5.4"
+}

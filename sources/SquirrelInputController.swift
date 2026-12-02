@@ -240,7 +240,9 @@ final class SquirrelInputController: IMKInputController {
     preedit = ""
     resetLMContext()
     // 第一次切到 Nova：打开设置面板先选输入方式。
-    if !NovaOptions.layoutChosen && !Self.welcomeShown {
+    // 引导开着或马上要打开时不弹：引导的第一步就是选打法（NovaGuideLauncher.swift）。
+    if !NovaOptions.layoutChosen && !Self.welcomeShown && client?.bundleIdentifier() != NovaGuideLauncher.bundleID
+        && !NovaGuideLauncher.guideOwnsFirstRun {
       Self.welcomeShown = true
       DispatchQueue.main.async { NovaSettingsWindow.shared.show() }
     }
@@ -370,7 +372,7 @@ final class SquirrelInputController: IMKInputController {
     isQuanpinComposing && !rimeAPI.get_option(session, "_chord_typing")
   }
 
-  // 菜单栏的 Nova 菜单：输入方式（单选）、设置、重新加载设置。
+  // 菜单栏的 Nova 菜单：输入方式（单选）、设置、使用说明、使用引导、重新加载设置。
   override func menu() -> NSMenu! {
     let menu = NSMenu()
     let current = NovaOptions.layout
@@ -388,6 +390,9 @@ final class SquirrelInputController: IMKInputController {
     let help = NSMenuItem(title: "使用说明", action: #selector(openHelp), keyEquivalent: "")
     help.target = self
     menu.addItem(help)
+    let guide = NSMenuItem(title: "使用引导", action: #selector(openGuide), keyEquivalent: "")
+    guide.target = self
+    menu.addItem(guide)
     let deploy = NSMenuItem(title: "重新加载设置", action: #selector(deploy), keyEquivalent: "`")
     deploy.target = self
     deploy.keyEquivalentModifierMask = [.control, .option]
@@ -411,6 +416,10 @@ final class SquirrelInputController: IMKInputController {
 
   @objc func openHelp() {
     NovaSettingsWindow.shared.show(tab: .help)
+  }
+
+  @objc func openGuide() {
+    NovaGuideLauncher.open()
   }
 
   @objc func deploy() {

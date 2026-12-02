@@ -15,6 +15,10 @@ APP=build-release/Build/Products/Release/Squirrel.app
 FW="$APP/Contents/Frameworks"
 SS="$APP/Contents/SharedSupport"
 
+# 使用引导（docs/onboarding.md）：单独的小 app，放在 Contents/Helpers/NovaGuide.app。先跑它的单元测试。
+scripts/test-guide.sh
+scripts/build-guide.sh "$APP"
+
 # Nova 的方案、词库、Lua 和 GPT-2 模型都放进 app 的共享数据目录，用户目录（~/Library/NovaSquirrel）
 # 从空开始，只放用户自己的 *.custom.yaml、用户词库和学到的词。官方带的 luna、terra 这些方案去掉。
 # 词库由 scripts/wanxiang/setup-wanxiang.sh 生成，缓存在 .scratch/wanxiang；NOVA_DICT_DIR 可以换目录。
@@ -131,6 +135,7 @@ for f in "$APP"/Contents/Frameworks/rime-plugins/*.dylib \
          "$APP"/Contents/MacOS/rime_deployer; do
   [ -f "$f" ] && codesign --force --timestamp --options runtime --sign "$IDENTITY" "$f"
 done
+codesign --force --timestamp --options runtime --sign "$IDENTITY" "$APP/Contents/Helpers/NovaGuide.app"
 codesign --force --timestamp --options runtime \
   --entitlements resources/Squirrel.entitlements --sign "$IDENTITY" "$APP"
 codesign --verify --deep --strict "$APP"
