@@ -25,7 +25,7 @@ from pathlib import Path
 
 ID_RE = re.compile(r"^[a-z0-9_-]{1,64}$")
 FILE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
-TYPES = ("shuangpin", "aux", "table", "dict", "theme", "keymap", "phrase", "hook", "model")
+TYPES = ("shuangpin", "aux", "table", "dict", "theme", "keymap", "phrase", "hook", "algebra", "model")
 REQUIRED = ("id", "type", "name", "version", "author", "license", "files")
 NEEDS = {
     "shuangpin": "keys.tsv",
@@ -36,6 +36,7 @@ NEEDS = {
     "keymap": "keys.yaml",
     "phrase": "phrases.tsv",
     "hook": "hook.lua",
+    "algebra": "rules.tsv",
 }
 # 插件只是数据：带这些扩展名的文件一律拒绝。
 FORBIDDEN = {".lua", ".py", ".pyc", ".sh", ".bash", ".zsh", ".command", ".js", ".mjs", ".rb", ".pl",
@@ -415,6 +416,41 @@ def check_phrase(data, errors):
         errors.append("phrases.tsv 没有有效词条")
 
 
+def check_algebra(data, errors):
+    count, bad_lines = 0, 0
+    for n, line in enumerate(read_lines(data, "rules.tsv", errors), 1):
+        if not line or line.startswith("#"):
+            continue
+        parts = line.split("\t")
+        if len(parts) not in (3, 4) or not parts[0] or not parts[1] or not parts[2]:
+            bad_lines += 1
+            if bad_lines <= 5:
+                errors.append(f"rules.tsv 第 {n} 行：应为「类型<Tab>原拼写<Tab>目标拼写[<Tab>代价]」")
+            continue
+        kind, src, dst = parts[0], parts[1], parts[2]
+        if kind not in ("initial", "final", "syllable"):
+            bad_lines += 1
+            if bad_lines <= 5:
+                errors.append(f"rules.tsv 第 {n} 行：类型应为 initial、final 或 syllable，现在是 {kind}")
+            continue
+        if not re.fullmatch(r"[a-z]+", src) or not re.fullmatch(r"[a-z]+", dst):
+            bad_lines += 1
+            if bad_lines <= 5:
+                errors.append(f"rules.tsv 第 {n} 行：拼写应为小写英文字母，现在是 {src} -> {dst}")
+            continue
+        if len(parts) == 4 and parts[3]:
+            if not re.fullmatch(r"\d+(\.\d+)?", parts[3]) or float(parts[3]) <= 0:
+                bad_lines += 1
+                if bad_lines <= 5:
+                    errors.append(f"rules.tsv 第 {n} 行：代价应为正数，现在是 {parts[3]}")
+                continue
+        count += 1
+    if bad_lines > 5:
+        errors.append(f"rules.tsv 另有 {bad_lines - 5} 行格式不对")
+    if count == 0:
+        errors.append("rules.tsv 没有有效规则")
+
+
 def strip_lua_comments_and_strings(text):
     out = []
     i, n = 0, len(text)
@@ -572,6 +608,8 @@ def check(files, manifest_text, syllables=None, base=None, folder_name=None):
         check_phrase(files[need], errors)
     elif ptype == "hook":
         check_hook(files[need], errors)
+    elif ptype == "algebra":
+        check_algebra(files[need], errors)
     return m, errors, warnings
 
 

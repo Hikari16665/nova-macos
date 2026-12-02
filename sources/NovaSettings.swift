@@ -187,12 +187,14 @@ enum NovaOptions {
     let hookDirs = store.usable("hook").filter { store.isEnabled($0) }.map { $0.url.path + "/" }.joined(separator: "\n")
     let phraseDirs = store.usable("phrase").filter { store.isEnabled($0) }.map { $0.url.path + "/" }.joined(separator: "\n")
     let keymapDirs = store.usable("keymap").filter { store.isEnabled($0) }.map { $0.url.path + "/" }.joined(separator: "\n")
+    let algebraDirs = store.usable("algebra").filter { store.isEnabled($0) }.map { $0.url.path + "/" }.joined(separator: "\n")
     return [("nova_layout", current), ("nova_layout_type", layoutType),
             ("nova_layout_dir", current == "zrm" || current == quanpin.id ? "" : dir),
             ("nova_dicts", dictDirs),
             ("nova_hooks", hookDirs),
             ("nova_phrases_dirs", phraseDirs),
             ("nova_keymap_dirs", keymapDirs),
+            ("nova_algebra_dirs", algebraDirs),
             ("nova_overview_mode", overviewMode),
             ("nova_plugins_gen", String(NovaPluginStore.generation))]
   }
@@ -381,7 +383,6 @@ private final class NovaLayoutPane: NovaSettingsPane {
 private final class NovaOptionsPane: NovaSettingsPane {
   private var boxes = [(id: String, button: NSButton)]()
   private let overviewPopup = NSPopUpButton(frame: .zero, pullsDown: false)
-  private let hotkeys = NovaHotkeySectionView()
   private let frontend = NovaFrontendSection()
   private var observer: NSObjectProtocol?
 
@@ -397,28 +398,25 @@ private final class NovaOptionsPane: NovaSettingsPane {
       overviewPopup.lastItem?.representedObject = mode.id
     }
 
-    var previousFuzzy = false
-    for toggle in NovaOptions.toggles {
-      let fuzzy = NovaOptions.isFuzzy(toggle.id)
-      if fuzzy && !previousFuzzy, let last = stack.arrangedSubviews.last {
-        stack.addArrangedSubview(NovaUI.hstack([NovaUI.fixedWidth(NovaUI.label("自动展开备选"), 190),
-                                                NovaUI.fixedWidth(overviewPopup, 220)], alignment: .centerY))
-        stack.setCustomSpacing(16, after: stack.arrangedSubviews.last!)
-        stack.addArrangedSubview(NovaUI.headline("模糊音（全拼）"))
-      }
-      previousFuzzy = fuzzy
+    for toggle in NovaOptions.toggles where !NovaOptions.isFuzzy(toggle.id) {
       let id = toggle.id
       let box = NovaUI.checkbox(toggle.name) { NovaOptions.setToggle(id, $0) }
       stack.addArrangedSubview(box)
       boxes.append((id, box))
     }
-    stack.addFullWidth(NovaUI.separator())
-    stack.addFullWidth(hotkeys)
-    stack.addFullWidth(NovaUI.separator())
-    stack.addArrangedSubview(NovaUI.label("中英切换：单按 Shift。", color: .secondaryLabelColor))
+    stack.addArrangedSubview(NovaUI.hstack([NovaUI.fixedWidth(NovaUI.label("自动展开备选"), 190),
+                                            NovaUI.fixedWidth(overviewPopup, 220)], alignment: .centerY))
     stack.addFullWidth(NovaUI.separator())
     stack.addFullWidth(frontend)
-    hotkeys.onResize = { [weak self] in self?.refit() }
+    stack.addArrangedSubview(NovaUI.label("中英切换：单按 Shift。", color: .secondaryLabelColor))
+    stack.addFullWidth(NovaUI.separator())
+    stack.addArrangedSubview(NovaUI.headline("键位与模糊音"))
+    stack.addArrangedSubview(NovaUI.wrapping(
+      "方言模糊音与候选光标键位（如 Vim 键位）可在「插件」页按需启用。",
+      width: NovaUI.contentWidth, color: .secondaryLabelColor))
+    stack.addArrangedSubview(NovaUI.button("在插件页配置（方言模糊音 / Vim 键位）…") { _ in
+      NovaSettingsWindow.shared.select(.plugins)
+    })
     refresh()
     observer = NotificationCenter.default.addObserver(forName: NovaOptions.changed, object: nil, queue: .main) { [weak self] _ in
       self?.refresh()
@@ -426,7 +424,6 @@ private final class NovaOptionsPane: NovaSettingsPane {
   }
 
   override func willOpen() {
-    hotkeys.clearWarning()
     refresh()
     super.willOpen()
   }
@@ -437,83 +434,7 @@ private final class NovaOptionsPane: NovaSettingsPane {
     if let index = NovaOptions.overviewModes.firstIndex(where: { $0.id == mode }) {
       overviewPopup.selectItem(at: index)
     }
-    hotkeys.refresh()
     frontend.refresh()
-  }
-}
-
-// 候选里的光标移动：每个动作一个下拉菜单。两个动作不能用同一组键，被占着的选项变灰，
-// 选了也不生效并提示。
-private final class NovaHotkeySectionView: NSStackView {
-  var onResize: (() -> Void)?
-  private var popups = [(action: NovaOptions.HotkeyAction, popup: NSPopUpButton)]()
-  private let warning = NovaUI.wrapping("", width: NovaUI.contentWidth, color: .systemOrange)
-
-  init() {
-    super.init(frame: .zero)
-    orientation = .vertical
-    alignment = .leading
-    spacing = 8
-    addArrangedSubview(NovaUI.headline("候选里的光标移动"))
-    for action in NovaOptions.hotkeyActions {
-      // 定宽下拉菜单（NSPopUpButton），几行对得齐。
-      let popup = NSPopUpButton(frame: .zero, pullsDown: false)
-      popup.autoenablesItems = false
-      popup.onAction { [weak self] control in
-        guard let id = (control as? NSPopUpButton)?.selectedItem?.representedObject as? String else { return }
-        self?.choose(action, id)
-      }
-      addArrangedSubview(NovaUI.hstack([NovaUI.fixedWidth(NovaUI.label(action.name), 190), NovaUI.fixedWidth(popup, 220)],
-                                       alignment: .centerY))
-      popups.append((action, popup))
-    }
-    warning.isHidden = true
-    addArrangedSubview(warning)
-    addArrangedSubview(NovaUI.wrapping("光标停在拼音中间时，删字母、补字母都会按新拼音重新出字。", width: NovaUI.contentWidth))
-    refresh()
-  }
-
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { fatalError() }
-
-  private func choose(_ action: NovaOptions.HotkeyAction, _ preset: String) {
-    let text: String
-    if let other = NovaOptions.setHotkey(action.id, preset) {
-      text = "「\(NovaOptions.hotkeyName(action.id, preset))」已经用于「\(other)」，先给那一项换一组键。"
-    } else {
-      text = ""
-    }
-    // 不管成没成，都按存着的值重排所有菜单（被拒时把这个菜单退回原来的选项）。
-    refresh()
-    if warning.stringValue != text || warning.isHidden != text.isEmpty {
-      warning.stringValue = text
-      warning.isHidden = text.isEmpty
-      onResize?()
-    }
-  }
-
-  func clearWarning() {
-    warning.stringValue = ""
-    warning.isHidden = true
-  }
-
-  func refresh() {
-    let chosen = Dictionary(uniqueKeysWithValues: NovaOptions.hotkeyActions.map { ($0.id, NovaOptions.hotkey($0.id)) })
-    for (action, popup) in popups {
-      let selection = chosen[action.id] ?? action.fallback
-      if popup.numberOfItems != action.presets.count {
-        popup.removeAllItems()
-        for preset in action.presets {
-          popup.addItem(withTitle: preset.name)
-          popup.lastItem?.representedObject = preset.id
-        }
-      }
-      for (index, preset) in action.presets.enumerated() {
-        let taken = NovaOptions.hotkeyActions.contains { $0.id != action.id && chosen[$0.id] == preset.id }
-        popup.item(at: index)?.isEnabled = !taken || preset.id == selection
-      }
-      if let index = action.presets.firstIndex(where: { $0.id == selection }) { popup.selectItem(at: index) }
-    }
   }
 }
 

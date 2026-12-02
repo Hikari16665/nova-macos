@@ -1,0 +1,5 @@
+bindings:
+  ctrl+h: focus:-1
+  ctrl+l: focus:1
+  ctrl+j: letter:-1
+  ctrl+k: letter:1

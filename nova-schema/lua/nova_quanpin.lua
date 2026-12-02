@@ -203,16 +203,21 @@ local function merge_groups(a, b)
 end
 
 -- 一个声母/韵母在有这条规则时可能变成什么。第一条是原样，后面是变体。
-local function rule_variants(value, rules)
+local function rule_variants(value, rules, extra)
     local out = { { value, nil, 0 } }
-    for _, rule in ipairs(rules) do
-        local a, b, group = rule[1], rule[2], rule[3]
-        if value == a then
-            out[#out + 1] = { b, group, 1 }
-        elseif value == b then
-            out[#out + 1] = { a, group, 1 }
+    local function apply_list(list)
+        if not list then return end
+        for _, rule in ipairs(list) do
+            local a, b, group, cost = rule[1], rule[2], rule[3], rule[4] or 1
+            if value == a then
+                out[#out + 1] = { b, group, cost }
+            elseif value == b then
+                out[#out + 1] = { a, group, cost }
+            end
         end
     end
+    apply_list(rules)
+    apply_list(extra)
     return out
 end
 
@@ -222,18 +227,6 @@ local function groups_enabled(groups, enabled)
         if not enabled[group] then return false end
     end
     return true
-end
-
--- 现在启用的模糊音分组，以及稳定的签名（设置里改了要清 nova_sentences 的缓存）。
-local function fuzzy_groups(ctx)
-    local set, names = {}, {}
-    for _, group in ipairs(FUZZY_GROUPS) do
-        if ctx:get_option("fuzzy_" .. group) then
-            set[group] = true
-            names[#names + 1] = group
-        end
-    end
-    return set, table.concat(names, ",")
 end
 
 -- T.fuzzy[音节]：合法变体；T.fuzzy_typo[不成立的拼法]：最常用的目标音节。
@@ -253,15 +246,16 @@ local function build_fuzzy()
     end
     for syllable in pairs(T.code) do
         local initial, final = split_syllable(syllable)
-        local initials = rule_variants(initial, FUZZY_INITIALS)
-        local finals = rule_variants(final, FUZZY_FINALS)
-        local seen, alts = { [syllable] = true }, {}
+        local initials = rule_variants(initial, FUZZY_INITIALS, T.algebra_initials)
+        local finals = rule_variants(final, FUZZY_FINALS, T.algebra_finals)
+        local seen, alts = {}, {}
         for _, iopt in ipairs(initials) do
             for _, fopt in ipairs(finals) do
                 local alt = iopt[1] .. fopt[1]
-                if alt ~= syllable and not seen[alt] then
-                    seen[alt] = true
-                    local groups = merge_groups(iopt[2], fopt[2])
+                local groups = merge_groups(iopt[2], fopt[2])
+                local seen_key = alt .. "\0" .. (groups or "")
+                if alt ~= syllable and not seen[seen_key] then
+                    seen[seen_key] = true
                     local cost = iopt[3] + fopt[3]
                     if T.code[alt] then
                         alts[#alts + 1] = { alt = alt, groups = groups, cost = cost }
@@ -271,14 +265,101 @@ local function build_fuzzy()
                 end
             end
         end
+        for _, rule in ipairs(T.algebra_syllables or {}) do
+            local a, b, group, cost = rule[1], rule[2], rule[3], rule[4] or 1
+            local alt
+            if syllable == a then alt = b elseif syllable == b then alt = a end
+            if alt and alt ~= syllable then
+                local seen_key = alt .. "\0" .. group
+                if not seen[seen_key] then
+                    seen[seen_key] = true
+                    if T.code[alt] then
+                        alts[#alts + 1] = { alt = alt, groups = group, cost = cost }
+                    else
+                        add_typo(alt, syllable, group, cost)
+                    end
+                end
+            end
+        end
         T.fuzzy[syllable] = alts
     end
+end
+
+local function load_algebra(dirs)
+    local initials, finals, syllables = {}, {}, {}
+    for dir in (dirs or ""):gmatch("[^\r\n]+") do
+        if dir ~= "" then
+            local path = dir:match("[/\\]$") and dir or (dir .. "/")
+            local f = io.open(path .. "rules.tsv", "r")
+            if f then
+                for raw_line in f:lines() do
+                    local line = raw_line:gsub("\r$", "")
+                    if line ~= "" and not line:match("^#") then
+                        local parts = {}
+                        for part in (line .. "\t"):gmatch("([^\t]*)\t") do
+                            parts[#parts + 1] = part
+                        end
+                        if (#parts == 3 or #parts == 4) and parts[2]:match("^[a-z]+$") and parts[3]:match("^[a-z]+$")
+                            and parts[2] ~= parts[3] then
+                            local cost = 1
+                            if #parts == 4 and parts[4] ~= "" then cost = tonumber(parts[4]) end
+                            if cost and cost > 0 then
+                                local kind = parts[1]
+                                local rule = { parts[2], parts[3], "algebra", cost }
+                                if kind == "initial" then
+                                    initials[#initials + 1] = rule
+                                elseif kind == "final" then
+                                    finals[#finals + 1] = rule
+                                elseif kind == "syllable" then
+                                    syllables[#syllables + 1] = rule
+                                end
+                            end
+                        end
+                    end
+                end
+                f:close()
+            end
+        end
+    end
+    T.algebra_initials, T.algebra_finals, T.algebra_syllables = initials, finals, syllables
+    T.has_algebra = #initials > 0 or #finals > 0 or #syllables > 0
+end
+
+local function sync_algebra(ctx)
+    if not T or not ctx then return end
+    local gen = ctx:get_property("nova_plugins_gen") or ""
+    local dirs = ctx:get_property("nova_algebra_dirs") or ""
+    local sig = gen .. "\n" .. dirs
+    if T.algebra_sig ~= sig then
+        local had = T.has_algebra
+        load_algebra(dirs)
+        T.algebra_sig = sig
+        if had or T.has_algebra then build_fuzzy() end
+    end
+end
+
+-- 现在启用的模糊音分组，以及稳定的签名（设置里改了要清 nova_sentences 的缓存）。
+local function fuzzy_groups(ctx)
+    sync_algebra(ctx)
+    local set, names = {}, {}
+    for _, group in ipairs(FUZZY_GROUPS) do
+        if ctx:get_option("fuzzy_" .. group) then
+            set[group] = true
+            names[#names + 1] = group
+        end
+    end
+    if T.has_algebra then
+        set["algebra"] = true
+        names[#names + 1] = "algebra:" .. (T.algebra_sig or ""):gsub("\n", "|")
+    end
+    return set, table.concat(names, ",")
 end
 
 local function load_table()
     if T then return T end
     T = { code = {}, uni = {}, bi = {}, lu = {}, lp = {}, prefix_syl = {}, prefix_code = {},
           inv = {}, rev = {}, maxl = 1, fix = {}, maxfix = 0, fuzzy = {}, fuzzy_typo = {}, maxfuzzy = 0,
+          algebra_initials = {}, algebra_finals = {}, algebra_syllables = {}, has_algebra = false, algebra_sig = "\n",
           sp = {}, sp_key = {}, sp_first = {}, sp_semicolon = {}, sp_gen = {}, sp_initial = {}, sp_initial_key = {} }
     local path = find_file(TABLE_FILE)
     if not path then
@@ -712,14 +793,18 @@ local function unit_alternates(unit, groups)
         if #unit.code == 1 then
             -- 只打了声母：主码就是用户实际打的声母键；这里补上模糊配对的键
             -- （z↔v、c↔i、s↔u、n↔l），两边的补全都查。
-            for _, rule in ipairs(FUZZY_INITIALS) do
-                local a, b, group = rule[1], rule[2], rule[3]
-                local target
-                if raw == a then target = b elseif raw == b then target = a end
-                if target and groups[group] and INITIAL_KEY[target] then
-                    add(INITIAL_KEY[target], FUZZY_ALT_COST)
+            local function check_initial_rules(rules)
+                for _, rule in ipairs(rules or {}) do
+                    local a, b, group, cost = rule[1], rule[2], rule[3], rule[4] or 1
+                    local target
+                    if raw == a then target = b elseif raw == b then target = a end
+                    if target and groups[group] and INITIAL_KEY[target] then
+                        add(INITIAL_KEY[target], FUZZY_ALT_COST * cost)
+                    end
                 end
             end
+            check_initial_rules(FUZZY_INITIALS)
+            check_initial_rules(T.algebra_initials)
         else
             -- 带了韵母字母：先猜了一个完整音节，其余高频补全是备选。
             local list = T.prefix_syl[raw]
@@ -730,26 +815,31 @@ local function unit_alternates(unit, groups)
             end
             -- 再把声母换成模糊音、剩下的韵母前缀保留，找那边的补全（zon 也会出中）。
             local initial, final = split_syllable(raw)
-            for _, rule in ipairs(FUZZY_INITIALS) do
-                local a, b, group = rule[1], rule[2], rule[3]
-                local alt_initial
-                if initial == a then alt_initial = b elseif initial == b then alt_initial = a end
-                if alt_initial and groups[group] then
-                    local alt_prefix = alt_initial .. final
-                    local alts = T.prefix_syl[alt_prefix] or {}
-                    -- 换完声母后剩下正好是个音节时（zua → zhua），先列它；
-                    -- 否则列以它开头的高频补全（zon → zhong、zhou）。
-                    if T.code[alt_prefix] then add(T.code[alt_prefix], FUZZY_ALT_COST) end
-                    local rank = 0
-                    for i = 1, #alts do
-                        if alts[i] ~= alt_prefix then
-                            rank = rank + 1
-                            add(T.code[alts[i]], FUZZY_ALT_COST + 0.5 * rank)
-                            if rank >= 2 then break end
+            local function check_prefix_initial_rules(rules)
+                for _, rule in ipairs(rules or {}) do
+                    local a, b, group, cost = rule[1], rule[2], rule[3], rule[4] or 1
+                    local alt_initial
+                    if initial == a then alt_initial = b elseif initial == b then alt_initial = a end
+                    if alt_initial and groups[group] then
+                        local alt_prefix = alt_initial .. final
+                        local alts = T.prefix_syl[alt_prefix] or {}
+                        local base_cost = FUZZY_ALT_COST * cost
+                        -- 换完声母后剩下正好是个音节时（zua → zhua），先列它；
+                        -- 否则列以它开头的高频补全（zon → zhong、zhou）。
+                        if T.code[alt_prefix] then add(T.code[alt_prefix], base_cost) end
+                        local rank = 0
+                        for i = 1, #alts do
+                            if alts[i] ~= alt_prefix then
+                                rank = rank + 1
+                                add(T.code[alts[i]], base_cost + 0.5 * rank)
+                                if rank >= 2 then break end
+                            end
                         end
                     end
                 end
             end
+            check_prefix_initial_rules(FUZZY_INITIALS)
+            check_prefix_initial_rules(T.algebra_initials)
         end
     elseif unit.kind == "s" and unit.code:match("^[a-z][a-z]$") then
         -- 完整音节：同码的所有读音（lo 同时是 lo/luo）的合法模糊变体。
@@ -918,6 +1008,7 @@ end
 local function init(env)
     load_table()
     local ctx = env.engine.context
+    sync_algebra(ctx)
     env.special = load_special(env.engine.schema.config)
     env.units, env.code, env.passthrough = {}, "", false
     env.update = ctx.update_notifier:connect(function(c)

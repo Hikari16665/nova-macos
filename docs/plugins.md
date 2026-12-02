@@ -4,7 +4,7 @@
 
 | 版本 | 插件类型 |
 |---|---|
-| 1.0.5.5 | 双拼方案、辅助码、形码方案（`table`）、词库（`dict`）、主题（`theme`）、键位映射（`keymap`）、短语（`phrase`）、Lua 钩子（`hook`） |
+| 1.0.5.5 | 双拼方案、辅助码、形码方案（`table`）、词库（`dict`）、主题（`theme`）、键位映射（`keymap`）、短语（`phrase`）、Lua 钩子（`hook`）、拼写规则（`algebra`） |
 | 1.0.6 | 第三方模型 |
 
 ## 原则
@@ -27,7 +27,7 @@
 
 ```yaml
 id: shouda              # 小写字母、数字、- 和 _，全局唯一
-type: shuangpin         # shuangpin | aux | table | dict | theme | keymap | phrase | hook | model
+type: shuangpin         # shuangpin | aux | table | dict | theme | keymap | phrase | hook | algebra | model
 name: 首道双拼           # 设置里显示的名字
 version: 1.0.0
 author: 某某
@@ -121,6 +121,16 @@ keymap:                  # 可选：画键位图用（issue #31）。不写时�
   - 运行时在 `nova_hooks.lua` 的严格沙盒中执行：仅暴露安全标准库子集与只读 `nova` 表（`id`、`dir`、`read_file`），无 OS / IO 访问权限，且每次调用受 25,000 条指令上限保护，超时或报错即禁用。
   - 导入校验时对 `hook.lua` 做静态扫描，若在注释与字符串之外引用了禁止的全局符号（`os.`、`io.`、`package.`、`debug.`、`require(`、`dofile(`、`loadfile(`），直接拒绝导入。
   - 插件内仍禁止包含除 `hook.lua` 之外的 `.lua` 或其他脚本/可执行文件。
+
+## 拼写规则插件（`type: algebra`）
+
+为全拼（`quanpin`）提供自定义模糊音 / 拼写规则，启用后在 `nova_quanpin.lua` 中与内置 `fuzzy_*` 开关协同生效（内置默认关闭）。
+
+- 必须包含 `rules.tsv`：UTF-8 文本，空行和 `#` 开头注释行忽略，至少 1 条有效规则。
+- 每行格式：`<kind>\t<from>\t<to>[\t<cost>]`
+  - `<kind>`：`initial`（声母）、`final`（韵母）或 `syllable`（整音节）。
+  - `<from>`、`<to>`：小写 ASCII 拼音声母、韵母或音节（`[a-z]+`），双向生效（`from ↔ to`）。
+  - `<cost>`：可选正数代价，默认为 `1`。
 
 ## 模型插件（`type: model`，1.0.6）
 

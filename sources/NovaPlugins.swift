@@ -192,7 +192,7 @@ struct NovaBaseChars {
 struct NovaPluginCheck {
   static let idPattern = try! NSRegularExpression(pattern: "^[a-z0-9_-]{1,64}$")
   static let filePattern = try! NSRegularExpression(pattern: "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
-  static let types = ["shuangpin", "aux", "table", "dict", "theme", "keymap", "phrase", "hook", "model"]
+  static let types = ["shuangpin", "aux", "table", "dict", "theme", "keymap", "phrase", "hook", "algebra", "model"]
   static let required = ["id", "type", "name", "version", "author", "license", "files"]
   static let needs = [
     "shuangpin": "keys.tsv",
@@ -203,6 +203,7 @@ struct NovaPluginCheck {
     "keymap": "keys.yaml",
     "phrase": "phrases.tsv",
     "hook": "hook.lua",
+    "algebra": "rules.tsv",
   ]
   /// 插件只是数据：带这些扩展名的文件一律拒绝。
   static let forbidden: Set<String> = ["lua", "py", "pyc", "sh", "bash", "zsh", "command", "js", "mjs", "rb", "pl",
@@ -253,7 +254,7 @@ struct NovaPluginCheck {
     if let folderName, !id.isEmpty, folderName != id { errors.append("文件夹名 \(folderName) 和 id \(id) 不一致") }
     let type = m["type"] ?? ""
     if !Self.types.contains(type) {
-      errors.append("type 只能是 shuangpin | aux | table | dict | theme | keymap | phrase | hook | model")
+      errors.append("type 只能是 shuangpin | aux | table | dict | theme | keymap | phrase | hook | algebra | model")
     } else if type == "model" {
       errors.append("模型插件要等 Nova 1.0.6")
     }
@@ -274,6 +275,7 @@ struct NovaPluginCheck {
         else if type == "keymap" { checkKeymap(data) }
         else if type == "phrase" { checkPhrase(data) }
         else if type == "hook" { checkHook(data) }
+        else if type == "algebra" { checkAlgebra(data) }
       } else {
         errors.append("\(type) 插件要有 \(need)")
       }
@@ -536,6 +538,49 @@ struct NovaPluginCheck {
     if count == 0 { errors.append("phrases.tsv 没有有效词条") }
   }
 
+  private mutating func checkAlgebra(_ data: Data) {
+    var count = 0
+    var badLines = 0
+    for (index, line) in Self.lines(data, "rules.tsv", &errors).enumerated() where !line.isEmpty && !line.hasPrefix("#") {
+      let n = index + 1
+      let parts = line.components(separatedBy: "\t")
+      guard (parts.count == 3 || parts.count == 4), !parts[0].isEmpty, !parts[1].isEmpty, !parts[2].isEmpty else {
+        badLines += 1
+        if badLines <= 5 { errors.append("rules.tsv 第 \(n) 行：应为「类型<Tab>原拼写<Tab>目标拼写[<Tab>代价]」") }
+        continue
+      }
+      let kind = parts[0], src = parts[1], dst = parts[2]
+      if kind != "initial" && kind != "final" && kind != "syllable" {
+        badLines += 1
+        if badLines <= 5 { errors.append("rules.tsv 第 \(n) 行：类型应为 initial、final 或 syllable，现在是 \(kind)") }
+        continue
+      }
+      let isLowerASCII: (String) -> Bool = { s in !s.isEmpty && s.utf8.allSatisfy { $0 >= 0x61 && $0 <= 0x7a } }
+      if !isLowerASCII(src) || !isLowerASCII(dst) {
+        badLines += 1
+        if badLines <= 5 { errors.append("rules.tsv 第 \(n) 行：拼写应为小写英文字母，现在是 \(src) -> \(dst)") }
+        continue
+      }
+      if parts.count == 4 && !parts[3].isEmpty {
+        let costStr = parts[3]
+        var dots = 0
+        var numOK = !costStr.isEmpty && costStr.first != "." && costStr.last != "."
+        for b in costStr.utf8 {
+          if b == 0x2E { dots += 1; if dots > 1 { numOK = false; break } }
+          else if b < 0x30 || b > 0x39 { numOK = false; break }
+        }
+        if !numOK || (Double(costStr) ?? 0) <= 0 {
+          badLines += 1
+          if badLines <= 5 { errors.append("rules.tsv 第 \(n) 行：代价应为正数，现在是 \(costStr)") }
+          continue
+        }
+      }
+      count += 1
+    }
+    if badLines > 5 { errors.append("rules.tsv 另有 \(badLines - 5) 行格式不对") }
+    if count == 0 { errors.append("rules.tsv 没有有效规则") }
+  }
+
   private static func stripLuaCommentsAndStrings(_ text: String) -> String {
     let b = Array(text.utf8)
     let n = b.count
@@ -686,6 +731,7 @@ struct NovaPlugin: Identifiable, Hashable {
     case "keymap": return "键位映射"
     case "phrase": return "短语"
     case "hook": return "Lua 钩子"
+    case "algebra": return "规则"
     default: return type
     }
   }

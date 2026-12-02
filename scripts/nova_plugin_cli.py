@@ -80,6 +80,11 @@ PLUGIN_TYPES = {
         "required_files": ["hook.lua"],
         "optional_manifest_fields": ["hook_point", "priority"],
     },
+    "algebra": {
+        "description": "Fuzzy/spelling algebra rules (rules.tsv) for quanpin.",
+        "required_files": ["rules.tsv"],
+        "optional_manifest_fields": [],
+    },
 }
 
 
@@ -260,6 +265,40 @@ def check_hook_lua(data: bytes) -> list:
     return errors
 
 
+def check_algebra_rules(data: bytes) -> list:
+    errors = []
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        return ["rules.tsv: must be valid UTF-8"]
+    if text.startswith("\ufeff"):
+        text = text[1:]
+    count = 0
+    for lineno, raw in enumerate(text.replace("\r\n", "\n").split("\n"), 1):
+        line = raw
+        if not line or line.startswith("#"):
+            continue
+        parts = line.split("\t")
+        if len(parts) not in (3, 4) or not parts[0] or not parts[1] or not parts[2]:
+            errors.append(f"rules.tsv line {lineno}: expected '<kind>\\t<from>\\t<to>[\\t<cost>]'")
+            continue
+        kind, src, dst = parts[0], parts[1], parts[2]
+        if kind not in ("initial", "final", "syllable"):
+            errors.append(f"rules.tsv line {lineno}: invalid kind '{kind}'")
+            continue
+        if not re.fullmatch(r"[a-z]+", src) or not re.fullmatch(r"[a-z]+", dst):
+            errors.append(f"rules.tsv line {lineno}: expected lowercase ASCII pinyin, got '{src}' -> '{dst}'")
+            continue
+        if len(parts) == 4 and parts[3]:
+            if not re.fullmatch(r"\d+(\.\d+)?", parts[3]) or float(parts[3]) <= 0:
+                errors.append(f"rules.tsv line {lineno}: cost must be a positive number, got '{parts[3]}'")
+                continue
+        count += 1
+    if count == 0:
+        errors.append("rules.tsv: must contain at least 1 valid rule")
+    return errors
+
+
 def validate_plugin(plugin_dir: Path, fix_hashes: bool = False):
     errors = []
     warnings = []
@@ -307,6 +346,9 @@ def validate_plugin(plugin_dir: Path, fix_hashes: bool = False):
 
     if "hook.lua" in files:
         errors.extend(check_hook_lua(files["hook.lua"]))
+
+    if ptype == "algebra" and "rules.tsv" in files:
+        errors.extend(check_algebra_rules(files["rules.tsv"]))
 
     if ptype in PLUGIN_TYPES:
         for req in PLUGIN_TYPES[ptype]["required_files"]:
