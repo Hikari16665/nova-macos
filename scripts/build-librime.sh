@@ -56,5 +56,6 @@ cmake -S "$R" -B "$R/build" \
 cmake --build "$R/build" --target rime -j "$(sysctl -n hw.ncpu)"
 
 cp -L "$R/build/lib/librime.1.dylib" lib/librime.1.dylib
-lipo -archs lib/librime.1.dylib
+# 查构建目录里的那份：直接读 lib/librime.1.dylib 时 lipo 会被系统杀掉（SIGKILL，原因未明；同一文件复制出去就正常）。
+xcrun lipo -archs "$R/build/lib/librime.1.dylib"
 echo "LIBRIME_OK"
