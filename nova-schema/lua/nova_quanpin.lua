@@ -142,6 +142,9 @@ local function load_shuangpin(id, gen, hint)
         return false
     end
     local sp, sp_key, sp_first, best = {}, {}, {}, {}
+    -- 声母键：以这个键开头的音节全是同一个声母（zh、b、y…，零声母不算）时，记下这个声母的自然码键，
+    -- 单打这个键可以当简拼（开关 sp_abbrev）。小鹤 v 是 zh，智能ABC 的 a 是 zh；小鹤的 a 开头是零声母，不算。
+    local initial_of = {}
     for line in keys_file:lines() do
         local keys, syllable = line:match("^([%l;][%l;])\t(%l+)$")
         local code = keys and T.code[syllable]
@@ -153,6 +156,18 @@ local function load_shuangpin(id, gen, hint)
                 best[k] = syllable
                 sp_first[k] = code:sub(1, 1)
             end
+            local two = syllable:sub(1, 2)
+            local initial = (two == "zh" or two == "ch" or two == "sh") and two or syllable:sub(1, 1)
+            local ikey = INITIAL_KEY[initial] or ""
+            if initial_of[k] == nil then initial_of[k] = ikey
+            elseif initial_of[k] ~= ikey then initial_of[k] = "" end
+        end
+    end
+    local sp_initial, sp_initial_key = {}, {}
+    for k, ikey in pairs(initial_of) do
+        if ikey ~= "" then
+            sp_initial[k] = ikey
+            if not sp_initial_key[ikey] or k == ikey then sp_initial_key[ikey] = k end
         end
     end
     keys_file:close()
@@ -165,6 +180,7 @@ local function load_shuangpin(id, gen, hint)
         manifest:close()
     end
     T.sp[id], T.sp_key[id], T.sp_first[id], T.sp_semicolon[id] = sp, sp_key, sp_first, semicolon
+    T.sp_initial[id], T.sp_initial_key[id] = sp_initial, sp_initial_key
     return true
 end
 
@@ -263,7 +279,7 @@ local function load_table()
     if T then return T end
     T = { code = {}, uni = {}, bi = {}, lu = {}, lp = {}, prefix_syl = {}, prefix_code = {},
           inv = {}, rev = {}, maxl = 1, fix = {}, maxfix = 0, fuzzy = {}, fuzzy_typo = {}, maxfuzzy = 0,
-          sp = {}, sp_key = {}, sp_first = {}, sp_semicolon = {}, sp_gen = {} }
+          sp = {}, sp_key = {}, sp_first = {}, sp_semicolon = {}, sp_gen = {}, sp_initial = {}, sp_initial_key = {} }
     local path = find_file(TABLE_FILE)
     if not path then
         log.error("nova_quanpin: " .. TABLE_FILE .. " not found")
@@ -339,8 +355,12 @@ end
 -- 现在用的输入方式："quanpin"、别家双拼插件的 id，或者 nil（自然码，这里不管；插件读不到时也当自然码）。
 local function layout_of(ctx)
     if ctx:get_option("quanpin") then return "quanpin" end
-    if ctx:get_option("zrm") then return nil end
     local gen = ctx:get_property("nova_plugins_gen") or ""
+    -- 自然码平时不经过这里。打开双拼简拼（sp_abbrev）时按自然码插件的表走这里，单打的声母才能换成简拼码；
+    -- 自然码插件的表和自然码编码一一相同，除了简拼，ctx.input 和打的字母一样。
+    if ctx:get_option("zrm") then
+        return ctx:get_option("sp_abbrev") and load_shuangpin("zrm", gen) and "zrm" or nil
+    end
     local id = ctx:get_property("nova_layout") or ""
     if id ~= "" and id ~= "zrm" and id ~= "quanpin" then
         return load_shuangpin(id, gen, ctx:get_property("nova_layout_dir")) and id or nil
@@ -351,21 +371,28 @@ local function layout_of(ctx)
 end
 
 -- 别家双拼的一串键切成单元：每两个键一个音节，末尾单独一个键是没打完的音节。
-local function sp_segment(text, layout)
+-- abbrev（开关 sp_abbrev，默认关）：末尾单独一个声母键当简拼（声母键 + V，和全拼的简拼一样），
+-- 只打 l 出「了」，iifjl（小鹤）出「吃饭了」。前面有切不成音节的键时不换：两两配对已经错开了。
+local function sp_segment(text, layout, abbrev)
     local sp, first, out = T.sp[layout], T.sp_first[layout], {}
     local i = 1
+    local clean = true
     while i <= #text do
         local pair = text:sub(i, i + 1)
         local syllable = #pair == 2 and sp[pair]
         if syllable then
             out[#out + 1] = { raw = pair, code = T.code[syllable], kind = "s", syl = syllable }
             i = i + 2
+        elseif #pair == 1 and abbrev and clean and T.sp_initial[layout][pair] then
+            out[#out + 1] = { raw = pair, code = T.sp_initial[layout][pair] .. WILDCARD, kind = "j" }
+            i = i + 1
         elseif #pair == 1 and first[pair] then
             out[#out + 1] = { raw = pair, code = first[pair], kind = "p" }
             i = i + 1
         else
             local ch = text:sub(i, i)
             out[#out + 1] = { raw = ch, code = ch == ";" and "" or ch, kind = "g" }
+            clean = false
             i = i + 1
         end
     end
@@ -511,13 +538,14 @@ local function segment(text, prev, after_abbr, fuzzy, partial, at_start)
 end
 
 -- 一段原始字母（可能夹着大写和 '）切成单元。prev、after_abbr、at_start 同上。
-local function tokenize(raw, prev, after_abbr, layout, fuzzy, partial, at_start)
+local function tokenize(raw, prev, after_abbr, layout, fuzzy, partial, at_start, abbrev)
     local sp = layout and layout ~= "quanpin"
     local out, pos = {}, 1
     while pos <= #raw do
         local run = raw:match(sp and "^[%l;]+" or "^%l+", pos)
         if run then
-            local units = sp and sp_segment(run, layout)
+            -- 后面紧跟大写（辅助码）时不当简拼：辅助码只跟在完整音节后面。
+            local units = sp and sp_segment(run, layout, abbrev and not raw:sub(pos + #run, pos + #run):match("%u"))
                 or segment(run, prev, after_abbr, fuzzy, partial, at_start and pos == 1)
             for _, unit in ipairs(units) do out[#out + 1] = unit end
             pos = pos + #run
@@ -552,6 +580,11 @@ local function from_code(code, layout)
             pos = pos + 2
         elseif syllable then
             out[#out + 1] = { raw = syllable, code = pair, kind = "s" }
+            pos = pos + 2
+        elseif key and sp_key then
+            -- 双拼的简拼（sp_abbrev）：raw 是那家的声母键。
+            local ikey = T.sp_initial_key[layout] and T.sp_initial_key[layout][key:sub(1, 1)]
+            out[#out + 1] = { raw = ikey or key:sub(1, 1), code = key, kind = "j" }
             pos = pos + 2
         elseif key then
             out[#out + 1] = { raw = INITIAL_OF[key:sub(1, 1)] or key:sub(1, 1), code = key, kind = "j" }
@@ -856,7 +889,8 @@ local function edit(env, ctx, at, removed, text, at_end)
     end
     local new = {}
     for i = 1, lo - 1 do new[#new + 1] = units[i] end
-    for _, unit in ipairs(tokenize(window, prev, after_abbr, env.layout, env.fuzzy, ctx:get_option("quanpin_partial"), lo == 1)) do new[#new + 1] = unit end
+    for _, unit in ipairs(tokenize(window, prev, after_abbr, env.layout, env.fuzzy, ctx:get_option("quanpin_partial"), lo == 1,
+                                   env.layout ~= "quanpin" and ctx:get_option("sp_abbrev"))) do new[#new + 1] = unit end
     for i = hi + 1, #units do new[#new + 1] = units[i] end
     -- 光标留在改动处的拼音位置，可以在音节中间。
     apply(env, ctx, new, not at_end and at + #text or nil)
@@ -944,9 +978,10 @@ local function func(key, env)
         ctx:refresh_non_confirmed_composition()
         return 1
     end
-    -- 用 ; 的方案（微软、搜狗的 ing）：跟在没打完的音节后面才是拼音。
-    if code == SEMICOLON and env.layout ~= "quanpin" and not inside and units[#units] and units[#units].kind == "p"
-        and T.sp[env.layout] and T.sp[env.layout][units[#units].raw .. ";"] then
+    -- 用 ; 的方案（微软、搜狗的 ing）：跟在没打完的音节后面才是拼音。打开双拼简拼时，没打完的声母键是简拼单元（j）。
+    local last = units[#units]
+    if code == SEMICOLON and env.layout ~= "quanpin" and not inside and last and #last.raw == 1
+        and (last.kind == "p" or last.kind == "j") and T.sp[env.layout] and T.sp[env.layout][last.raw .. ";"] then
         edit(env, ctx, raw_length, 0, ";", true)
         return 1
     end

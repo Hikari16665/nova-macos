@@ -934,10 +934,11 @@ local function measure_block(env, block, tokens)
 end
 
 -- 编号不够时，让最不确定的块先拿到，每块要么全有要么没有：橙的先，窗口不一致多的先，然后是紫的。
--- 末尾没打完的块最优先：用户这会儿就在打它。
+-- 末尾没打完的块最优先：用户这会儿就在打它。双拼简拼（sp_abbrev）末尾单打的声母（lV）也一样：l 有了、来、啦。
 local function pick_overview(env, blocks, tokens, offsets, partial)
     local labels = 0
-    if partial and #blocks > 0 then
+    local abbrev_tail = env.abbrev_tail and #tokens > 0 and tokens[#tokens]:sub(2, 2) == WILDCARD
+    if (partial or abbrev_tail) and #blocks > 0 then
         local block = blocks[#blocks]
         if block.last == #tokens and not block.overview then
             local alts = alternatives(env, tokens, offsets, block)
@@ -1240,6 +1241,26 @@ local function apply_bounds(blocks, tokens, offsets)
     return table.concat(used)
 end
 
+-- 开关 last_alts（默认关，issue #33）：最后一个词的备选，写进 nova_last_alts，由 nova_last_alts.lua 在
+-- nova_lm_filter、nova_pairs_filter 之后放进树。GPT-2 会重选文字、合并人名，最后一块的范围不一定是这里的，
+-- 所以从末尾往前 MAX_WORD_SYLLABLES 个起点各算一份（人名可以有四个字）。格式：首行是输入，之后每行 `起:止\t备选\t备选…`，
+-- 备选的写法和树里的一样（文字、比例、止）。这里自己的最后一块排除它的文字，其余的不排除，由那边去掉。
+local function last_alts_property(env, tokens, offsets, blocks)
+    local lines = { env.engine.context.input }
+    local own = blocks[#blocks]
+    local stop = offsets[#tokens] + #tokens[#tokens]
+    for first = math.max(1, #tokens - MAX_WORD_SYLLABLES + 1), #tokens do
+        local block = { first = first, last = #tokens, text = "" }
+        if own and own.first == first and own.last == #tokens then block.text = own.text end
+        local fields = { offsets[first] .. ":" .. stop }
+        for _, alt in ipairs(alternatives(env, tokens, offsets, block)) do
+            fields[#fields + 1] = field(alt.text, alt.share, alt.to)
+        end
+        lines[#lines + 1] = table.concat(fields, "\t")
+    end
+    return table.concat(lines, "\n")
+end
+
 -- 返回 nova_tree 属性，以及要替换首选时的新候选。
 local function build_tree(env, tokens, seg, cand, stop, partial)
     local context = env.engine.context
@@ -1285,6 +1306,10 @@ local function build_tree(env, tokens, seg, cand, stop, partial)
     local grew = not same_input and not partial and stop == seg._end
     local tree = serialize(env, blocks, tokens, offsets, focus, block_ages(previous, grew and 1 or 0),
                            cursor_syllable, partial)
+    -- 有焦点时数字键选焦点块，不用另列。段不从输入开头起时（选了前半句）也不列。
+    if env.last_alts and not focus and seg._start == 0 then
+        context:set_property("nova_last_alts", last_alts_property(env, tokens, offsets, blocks))
+    end
     if not (next(pins) or env.tree_debug or top_text(blocks) ~= cand.text) then return tree end
     -- 待定音节也算在候选里，空格直接上屏补全结果。
     local replacement = Candidate("sentence", seg._start, stop, top_text(blocks), env.tree_debug and tree or "")
@@ -1497,6 +1522,8 @@ local function func(input, env)
     -- 全拼补全打开时，才把末尾没打完的音节算进树。nova_qp_pend 由 nova_quanpin 写，
     -- 带上输入长度防止上一次输入的标记残留：`码长:输入长度:原始前缀`。
     local is_quanpin = context:get_option("quanpin")
+    -- 双拼简拼（sp_abbrev，默认关）：末尾单打的声母由 nova_quanpin 换成简拼码，这里给它的块列备选，见 pick_overview。
+    env.abbrev_tail = not is_quanpin and context:get_option("sp_abbrev")
     -- 全拼补全默认关闭；打开后末尾没打完的音节才算进树。
     local partial_enabled = is_quanpin and context:get_option("quanpin_partial")
     local pend_len
@@ -1521,6 +1548,11 @@ local function func(input, env)
     if fuzzy_sig ~= env.fuzzy_sig then
         env.fuzzy_sig = fuzzy_sig
         env.cache, env.cache_size, env.weights, env.decoded = {}, 0, {}, {}
+    end
+    -- 开关 last_alts：每次先清掉上一次的备选，树建出来时由 build_tree 重写。关着时不碰这个属性。
+    env.last_alts = context:get_option("last_alts")
+    if (env.last_alts or (context:get_property("nova_last_alts") or "") ~= "") then
+        context:set_property("nova_last_alts", "")
     end
     -- 重新出候选就回到树，见 nova_tree_keys 的 list_open。
     if (context:get_property("nova_list") or "") ~= "" then context:set_property("nova_list", "") end

@@ -62,7 +62,7 @@ uk	shuai
 
 ```yaml
 semicolon: true          # 方案用到 ; 键（如微软、搜狗）。默认 false
-keymap:                  # 可选：设置里画键位图用（issue #31）
+keymap:                  # 可选：设置里画键位图用（issue #31）。不写时从 keys.tsv 推出来，见文末「键位图」
   initials: {zh: v, ch: i, sh: u}
   finals: {iu: q, ei: w, …}
 ```
@@ -240,6 +240,17 @@ lo 和 luo 在自然码里都是 `lo`，有一个就算覆盖（小鹤、微软�
 **迁移。** 两步，各做一次，各记一个标记。第一步（`NovaPluginsMigrated`）：打法的旧值和插件 id 同名，原样保留；`NovaAux` 的 `zrm`、`flypy`、`moqi` 换成 `aux-zrm`、`aux-flypy`、
 `aux-moqi`。第二步（`NovaPluginsSwitchesMigrated`）：正在用的打法和辅助码记成开，哪怕是默认关的新内置方案。选着的插件被删了或坏了，打法回到自然码，辅助码回到自然码形码。
 
+**键位图（issue #31）。** 「输入方式」页在打法列表下面画选中的双拼方案的键位图，全拼不画。内置插件的 manifest
+都不写 `keymap`，和导入的插件一样从 `keys.tsv` 推（`NovaKeymap`，在 `NovaPlugins.swift`）：
+- 音节拆成声母和韵母：zh/ch/sh 或单个辅音（y、w 也算声母）；a、o、e 开头的是零声母。
+- 声母画在第一个键上，只画和键名不同的（小鹤 v 上的 zh，智能ABC a 上的 zh）。
+- 韵母取带声母的音节的第二个键。同一个韵母落在几个键上时，只留次数不少于最多那个键一半的键
+  （小鹤 ju 也能打成 jv，u 只算在 u 键上；微软 ue/üe 在 t、v 上一样多，两个都画）。韵母里的 v 写成 ü。
+- 零声母音节不拆（不然 ai 会把韵母 ai 画到 i 键上），在键盘下面单独列一行写法，几种写法用 / 隔开（微软 a aa/oa）。
+- `;` 键只在方案用到它（第二个键是 `;`）时画。
+- manifest 写了 `keymap` 时，`initials`、`finals` 照它画（值是一个键，或几个键用空格、`/` 隔开），零声母仍从表里推；
+  看不懂的那一项照样从表里推。
+
 **Windows 要做的。** 格式不用改，`plugins/` 原样带上即可。还要：
 - Lua 同 macOS（`nova_quanpin.lua`、`nova_raw_keys.lua`），前端按选中的插件设 `nova_layout`、`nova_plugins_gen`，
   并把 `zrm`、`quanpin`、`flypy`、`mspy`、`sogou` 开关设对；还在用 `nova_shuangpin.txt` 的地方改读插件。
@@ -248,3 +259,4 @@ lo 和 luo 在自然码里都是 `lo`，有一个就算覆盖（小鹤、微软�
 - 设置里的插件页、`.novaplugin` 文件关联（`WeaselDeployer.exe /importplugin`）和同样的两步迁移。
 - 开关语义和 macOS 一样：同样的默认开列表，只记用户动过的开关，导入时打开，关了的不出现在输入方式里，
   正在用的关不掉；辅助码选择并进「输入方式」页，「管理插件…」跳到插件页。
+- 「输入方式」页的键位图：按上面「键位图」一节的规则从 keys.tsv 推（内置的也一样，manifest 里没有 keymap）。

@@ -26,6 +26,13 @@ switches:
   # 全拼没打完的音节也参与候选（m、muq、zhon）。默认关，设置里打开。
   - name: quanpin_partial
     states: [关, 开]
+  # 双拼简拼：末尾单独一个声母键当简拼（l 出「了」，小鹤 iifjl 出「吃饭了」），见 lua/nova_quanpin.lua 的 sp_segment。
+  # 默认关，设置里打开。自然码打开它时也经过 nova_quanpin（按自然码插件的表），其余双拼本来就经过。
+  - name: sp_abbrev
+    states: [关, 开]
+  # 始终列出最后一个词的备选（没有焦点时数字键直接选它），见 lua/nova_last_alts.lua。默认关，设置里打开。
+  - name: last_alts
+    states: [关, 开]
   # 全拼模糊音（只在全拼开关打开时生效）。nova_quanpin.lua 给音节附上同字节长的变体码，
   # nova_sentences.lua 查询时合并；开关在设置面板里改，默认关。
   - name: fuzzy_zcs
@@ -84,6 +91,8 @@ engine:
     - lua_filter@*nova_english
     # 单字组词学到的词（lua/nova_pairs.lua）排第 2 位。要在 GPT-2 之后：它会重写树里的备选。
     - lua_filter@*nova_pairs_filter
+    # 开关 last_alts（默认关）：没有焦点时最后一个词的备选总列出来，数字键直接选它。要在上面几个之后，见 lua/nova_last_alts.lua。
+    - lua_filter@*nova_last_alts
     - uniquifier
     # 全拼、别家双拼时把候选的 preedit 换回打的字母（nova-windows#9），要在最后。
     - lua_filter@*nova_raw_preedit

@@ -69,11 +69,12 @@ struct SquirrelApp {
           return true
         case "--settings-preview":
           // 开发用：把设置窗口的一页画成 PNG（浅色）。只读设置，不写 UserDefaults、不碰 Rime。
-          // 用法：Squirrel --settings-preview <layout|plugins|options|help> <out.png> [-NovaUserDir 目录 -NovaLayout flypy …]
+          // 用法：Squirrel --settings-preview <layout|plugins|options|help|advanced|about> <out.png> [-NovaUserDir 目录 -NovaLayout flypy …]
           // 后面的 -键 值 进 NSArgumentDomain，只盖住读到的值，不会写进真正的设置。
           _ = NSApplication.shared
           NSApp.setActivationPolicy(.accessory)
-          let tabs: [String: NovaSettingsView.Tab] = ["layout": .layout, "plugins": .plugins, "options": .options, "help": .help]
+          let tabs: [String: NovaSettingsView.Tab] = ["layout": .layout, "plugins": .plugins, "options": .options, "help": .help,
+                                                      "advanced": .advanced, "about": .about]
           let host = NSHostingView(rootView: NovaSettingsView(tab: tabs[args[2]] ?? .layout))
           host.frame = NSRect(x: 0, y: 0, width: 632, height: 592)
           let window = NSWindow(contentRect: host.frame, styleMask: [.titled], backing: .buffered, defer: false)
