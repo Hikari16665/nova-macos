@@ -185,8 +185,20 @@ final class NovaSettingsWindow: NSObject, NSWindowDelegate {
   }
 
   /// 按当前页的内容高度调整窗口：顶边不动，最高到屏幕可用高度（再留点边），超出的在页内滚动。
+  /// 切页时 SwiftUI 排版要走好几轮，每轮都报一次高度（文字换行前后会变）。
+  /// 只记最后一次，等这一轮事件处理完再改窗口，一次切页只改一次。
+  private var pendingHeight: CGFloat?
+
   func fit(pageHeight: CGFloat) {
-    guard let window, pageHeight > 0 else { return }
+    guard window != nil, pageHeight > 0 else { return }
+    let scheduled = pendingHeight != nil
+    pendingHeight = pageHeight
+    if !scheduled { DispatchQueue.main.async { self.applyPendingHeight() } }
+  }
+
+  private func applyPendingHeight() {
+    guard let window, let pageHeight = pendingHeight else { return }
+    pendingHeight = nil
     let screen = (window.screen ?? NSScreen.main)?.visibleFrame.height ?? 800
     let height = min(max(NovaSettingsView.headerHeight + ceil(pageHeight), 260), min(760, screen - 60))
     let target = window.frameRect(forContentRect: NSRect(x: 0, y: 0, width: 600, height: height))
@@ -194,7 +206,14 @@ final class NovaSettingsWindow: NSObject, NSWindowDelegate {
     var frame = window.frame
     frame.origin.y += frame.height - target.height
     frame.size = target.size
-    window.setFrame(frame, display: true, animate: window.isVisible)
+    // 不用 setFrame(_:display:animate: true)：它在主线程上同步跑完整段动画，动画期间界面卡住，
+    // 而且每一帧都要让 SwiftUI 重新排版。改用 animator：动画交给系统合成，主线程不等。
+    guard window.isVisible else { window.setFrame(frame, display: true); return }
+    NSAnimationContext.runAnimationGroup { context in
+      context.duration = 0.15
+      context.allowsImplicitAnimation = true
+      window.animator().setFrame(frame, display: true)
+    }
   }
 
   // 第一次打开时没选就关掉，不算选过：以前这里会把默认的自然码记成「已选」，
