@@ -191,15 +191,33 @@ struct NovaSettingsView: View {
   enum Tab: Hashable { case layout, options, appearance, plugins, help, advanced, about }
   @State var tab: Tab
 
+  private static let titles: [(Tab, String)] = [
+    (.layout, "输入方式"), (.options, "选项"), (.appearance, "外观"), (.plugins, "插件"),
+    (.help, "使用说明"), (.advanced, "高级"), (.about, "关于")]
+
+  // 不用 TabView：macOS 26 起它把页签画进工具栏，页签一多就收进右上角的「»」菜单，
+  // 用户看不到有哪些页。改成固定在顶部的分段控件，七个页签始终全部显示。
   var body: some View {
-    TabView(selection: $tab) {
-      LayoutTab(tab: $tab).tabItem { Text("输入方式") }.tag(Tab.layout)
-      OptionsTab().tabItem { Text("选项") }.tag(Tab.options)
-      NovaAppearanceTab().tabItem { Text("外观") }.tag(Tab.appearance)
-      NovaPluginsTab().tabItem { Text("插件") }.tag(Tab.plugins)
-      HelpTab().tabItem { Text("使用说明") }.tag(Tab.help)
-      AdvancedTab().tabItem { Text("高级") }.tag(Tab.advanced)
-      AboutTab().tabItem { Text("关于") }.tag(Tab.about)
+    VStack(spacing: 12) {
+      Picker("", selection: $tab) {
+        ForEach(Self.titles, id: \.0) { item in Text(item.1).tag(item.0) }
+      }
+      .pickerStyle(.segmented)
+      .labelsHidden()
+      .fixedSize()
+      Divider()
+      Group {
+        switch tab {
+        case .layout: LayoutTab(tab: $tab)
+        case .options: OptionsTab()
+        case .appearance: NovaAppearanceTab()
+        case .plugins: NovaPluginsTab()
+        case .help: HelpTab()
+        case .advanced: AdvancedTab()
+        case .about: AboutTab()
+        }
+      }
+      .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
     .padding(16)
     .frame(width: 600, height: 560)
