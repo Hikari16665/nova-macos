@@ -160,12 +160,15 @@ enum NovaOptions {
   // nova_plugins_gen 变了说明插件导入、删除过，lua 重读表。
   static var properties: [(String, String)] {
     let current = layout
-    let tablePlugin = NovaPluginStore.shared.plugin(current, type: "table")
-    let spPlugin = NovaPluginStore.shared.plugin(current, type: "shuangpin")
+    let store = NovaPluginStore.shared
+    let tablePlugin = store.plugin(current, type: "table")
+    let spPlugin = store.plugin(current, type: "shuangpin")
     let dir = (tablePlugin ?? spPlugin).map { $0.url.path + "/" } ?? ""
     let layoutType = tablePlugin != nil ? "table" : ""
+    let dictDirs = store.usable("dict").filter { store.isEnabled($0) }.map { $0.url.path + "/" }.joined(separator: "\n")
     return [("nova_layout", current), ("nova_layout_type", layoutType),
             ("nova_layout_dir", current == "zrm" || current == quanpin.id ? "" : dir),
+            ("nova_dicts", dictDirs),
             ("nova_plugins_gen", String(NovaPluginStore.generation))]
   }
 }

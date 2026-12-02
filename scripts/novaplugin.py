@@ -25,9 +25,9 @@ from pathlib import Path
 
 ID_RE = re.compile(r"^[a-z0-9_-]{1,64}$")
 FILE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
-TYPES = ("shuangpin", "aux", "table", "model")
+TYPES = ("shuangpin", "aux", "table", "dict", "model")
 REQUIRED = ("id", "type", "name", "version", "author", "license", "files")
-NEEDS = {"shuangpin": "keys.tsv", "aux": "aux.tsv", "table": "table.tsv"}
+NEEDS = {"shuangpin": "keys.tsv", "aux": "aux.tsv", "table": "table.tsv", "dict": "words.tsv"}
 # 插件只是数据：带这些扩展名的文件一律拒绝。
 FORBIDDEN = {".lua", ".py", ".pyc", ".sh", ".bash", ".zsh", ".command", ".js", ".mjs", ".rb", ".pl",
              ".so", ".dylib", ".dll", ".exe", ".bat", ".cmd", ".ps1", ".app", ".jar", ".scpt", ".bin"}
@@ -313,6 +313,45 @@ def check_table(m, data, errors, warnings):
         errors.append(f"table.tsv 词条太少（{count} 条，至少 100 条）")
 
 
+def check_dict(data, syllables, errors, warnings):
+    count, bad_lines, unknown_syl = 0, 0, 0
+    for n, line in enumerate(read_lines(data, "words.tsv", errors), 1):
+        if not line or line.startswith("#"):
+            continue
+        parts = line.split("\t")
+        if len(parts) not in (2, 3) or not parts[0] or not parts[1]:
+            bad_lines += 1
+            if bad_lines <= 5:
+                errors.append(f"words.tsv 第 {n} 行：应为「词<Tab>空格分隔拼音[<Tab>权重]」")
+            continue
+        word, py = parts[0], parts[1]
+        if len(parts) == 3 and parts[2] and not re.fullmatch(r"\d+", parts[2]):
+            bad_lines += 1
+            if bad_lines <= 5:
+                errors.append(f"words.tsv 第 {n} 行：权重应为非负整数，现在是 {parts[2]}")
+            continue
+        syls = py.split(" ")
+        if not syls or any(not re.fullmatch(r"[a-z]+", s) for s in syls):
+            bad_lines += 1
+            if bad_lines <= 5:
+                errors.append(f"words.tsv 第 {n} 行：拼音应为空格分隔的小写字母，现在是 {py}")
+            continue
+        if len(syls) != len(word):
+            bad_lines += 1
+            if bad_lines <= 5:
+                errors.append(f"words.tsv 第 {n} 行：字数（{len(word)}）和音节数（{len(syls)}）不符：{word}")
+            continue
+        if syllables is not None and any(s not in syllables for s in syls):
+            unknown_syl += 1
+        count += 1
+    if bad_lines > 5:
+        errors.append(f"words.tsv 另有 {bad_lines - 5} 行格式不对")
+    if count == 0:
+        errors.append("words.tsv 没有有效词条")
+    if unknown_syl > 0:
+        warnings.append(f"有 {unknown_syl} 条含非标准音节，加载时会跳过")
+
+
 def check_files(files, m, errors):
     """files: {文件名: 字节}（不含 manifest.yaml）。"""
     listed = m.get("files")
@@ -366,6 +405,8 @@ def check(files, manifest_text, syllables=None, base=None, folder_name=None):
         check_aux(files[need], base, errors, warnings)
     elif ptype == "table":
         check_table(m, files[need], errors, warnings)
+    elif ptype == "dict":
+        check_dict(files[need], syllables, errors, warnings)
     return m, errors, warnings
 
 

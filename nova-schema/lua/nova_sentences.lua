@@ -4,6 +4,7 @@
 -- 用词频做 beam search，得到几条完整读法。首选仍是翻译器（带语法模型）的结果。
 
 local bounds = require("nova_bounds")
+local dicts = require("nova_dicts")
 local picked = require("nova_picked")
 
 local MAX_WORD_SYLLABLES = 6   -- 一次查询覆盖的最长词
@@ -333,6 +334,35 @@ local function words_from(env, tokens, first)
                                 fuzzy[count] = (fuzzy[count] or 0) + 1
                             end
                         end
+                    end
+                end
+            end
+        end
+    end
+    -- 词库插件（type: dict）：合并用户启用的专业/自定义词库，按音节段参与整句解码。
+    if dicts.has_any() then
+        local zrm = ""
+        for i = first, last do
+            local t = tokens[i]
+            if #t < 2 or not t:sub(1, 2):match("^[a-z][a-z]$") then break end
+            zrm = zrm .. t:sub(1, 2)
+            local extra = dicts.lookup(zrm)
+            if extra then
+                local count = i - first + 1
+                local out = by_end[count]
+                if not out then out = {}; by_end[count] = out; seen[count] = {}; exact[count] = {} end
+                local top_score = out[1] and out[1][2] or 0
+                for _, dw in ipairs(extra) do
+                    local bonus = math.min(2.0, math.log(1 + dw[2]) * 0.15)
+                    local score = top_score + 0.5 + bonus
+                    local item = seen[count][dw[1]]
+                    if item then
+                        if score > item[2] then item[2] = score end
+                    else
+                        local added = { dw[1], score }
+                        seen[count][dw[1]] = added
+                        exact[count][dw[1]] = true
+                        table.insert(out, 1, added)
                     end
                 end
             end
@@ -1549,7 +1579,7 @@ local function func(input, env)
         env.alt, env.alt_prop = parse_alt(alt_prop), alt_prop
     end
     local fuzzy_sig = context:get_property("nova_qp_fuzzy") or ""
-    if fuzzy_sig ~= env.fuzzy_sig then
+    if fuzzy_sig ~= env.fuzzy_sig or dicts.sync(context) then
         env.fuzzy_sig = fuzzy_sig
         env.cache, env.cache_size, env.weights, env.decoded = {}, 0, {}, {}
     end

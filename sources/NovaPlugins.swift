@@ -192,9 +192,9 @@ struct NovaBaseChars {
 struct NovaPluginCheck {
   static let idPattern = try! NSRegularExpression(pattern: "^[a-z0-9_-]{1,64}$")
   static let filePattern = try! NSRegularExpression(pattern: "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
-  static let types = ["shuangpin", "aux", "table", "model"]
+  static let types = ["shuangpin", "aux", "table", "dict", "model"]
   static let required = ["id", "type", "name", "version", "author", "license", "files"]
-  static let needs = ["shuangpin": "keys.tsv", "aux": "aux.tsv", "table": "table.tsv"]
+  static let needs = ["shuangpin": "keys.tsv", "aux": "aux.tsv", "table": "table.tsv", "dict": "words.tsv"]
   /// 插件只是数据：带这些扩展名的文件一律拒绝。
   static let forbidden: Set<String> = ["lua", "py", "pyc", "sh", "bash", "zsh", "command", "js", "mjs", "rb", "pl",
                                        "so", "dylib", "dll", "exe", "bat", "cmd", "ps1", "app", "jar", "scpt", "bin"]
@@ -244,7 +244,7 @@ struct NovaPluginCheck {
     if let folderName, !id.isEmpty, folderName != id { errors.append("文件夹名 \(folderName) 和 id \(id) 不一致") }
     let type = m["type"] ?? ""
     if !Self.types.contains(type) {
-      errors.append("type 只能是 shuangpin | aux | table | model")
+      errors.append("type 只能是 shuangpin | aux | table | dict | model")
     } else if type == "model" {
       errors.append("模型插件要等 Nova 1.0.6")
     }
@@ -260,6 +260,7 @@ struct NovaPluginCheck {
         if type == "shuangpin" { checkShuangpin(data, syllables) }
         else if type == "aux" { checkAux(data, base) }
         else if type == "table" { checkTable(data) }
+        else if type == "dict" { checkDict(data, syllables) }
       } else {
         errors.append("\(type) 插件要有 \(need)")
       }
@@ -430,6 +431,43 @@ struct NovaPluginCheck {
     if badLines > 5 { errors.append("table.tsv 另有 \(badLines - 5) 行格式不对") }
     if count < 100 { errors.append("table.tsv 词条太少（\(count) 条，至少 100 条）") }
   }
+
+  private mutating func checkDict(_ data: Data, _ syllables: [String: String]?) {
+    var count = 0
+    var badLines = 0
+    var unknownSyl = 0
+    for (index, line) in Self.lines(data, "words.tsv", &errors).enumerated() where !line.isEmpty && !line.hasPrefix("#") {
+      let n = index + 1
+      let parts = line.components(separatedBy: "\t")
+      guard (parts.count == 2 || parts.count == 3), !parts[0].isEmpty, !parts[1].isEmpty else {
+        badLines += 1
+        if badLines <= 5 { errors.append("words.tsv 第 \(n) 行：应为「词<Tab>空格分隔拼音[<Tab>权重]」") }
+        continue
+      }
+      if parts.count == 3, !parts[2].isEmpty, !parts[2].utf8.allSatisfy({ $0 >= 0x30 && $0 <= 0x39 }) {
+        badLines += 1
+        if badLines <= 5 { errors.append("words.tsv 第 \(n) 行：权重应为非负整数，现在是 \(parts[2])") }
+        continue
+      }
+      let word = parts[0]
+      let syls = parts[1].split(separator: " ", omittingEmptySubsequences: false)
+      if syls.isEmpty || syls.contains(where: { $0.isEmpty || !$0.utf8.allSatisfy({ $0 >= 0x61 && $0 <= 0x7a }) }) {
+        badLines += 1
+        if badLines <= 5 { errors.append("words.tsv 第 \(n) 行：拼音应为空格分隔的小写字母，现在是 \(parts[1])") }
+        continue
+      }
+      if syls.count != word.count {
+        badLines += 1
+        if badLines <= 5 { errors.append("words.tsv 第 \(n) 行：字数（\(word.count)）和音节数（\(syls.count)）不符：\(word)") }
+        continue
+      }
+      if let syllables, syls.contains(where: { syllables[String($0)] == nil }) { unknownSyl += 1 }
+      count += 1
+    }
+    if badLines > 5 { errors.append("words.tsv 另有 \(badLines - 5) 行格式不对") }
+    if count == 0 { errors.append("words.tsv 没有有效词条") }
+    if unknownSyl > 0 { warnings.append("有 \(unknownSyl) 条含非标准音节，加载时会跳过") }
+  }
 }
 
 // MARK: - SHA-256
@@ -472,6 +510,7 @@ struct NovaPlugin: Identifiable, Hashable {
     case "shuangpin": return "双拼方案"
     case "aux": return "辅助码"
     case "table": return "形码方案"
+    case "dict": return "词库"
     default: return type
     }
   }

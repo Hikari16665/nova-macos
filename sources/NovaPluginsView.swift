@@ -66,6 +66,7 @@ final class NovaPluginStore: ObservableObject {
     Self.switches.set(plugin.id, on)
     objectWillChange.send()
     NotificationCenter.default.post(name: Self.didChange, object: nil)
+    if plugin.type == "dict" { NotificationCenter.default.post(name: NovaOptions.changed, object: nil) }
     return true
   }
 
@@ -190,7 +191,7 @@ final class NovaPluginsPane: NovaSettingsPane, NSTableViewDataSource, NSTableVie
   override func build() {
     stack.spacing = 12
     stack.addArrangedSubview(NovaUI.wrapping(
-      "插件只含码表数据（双拼方案、形码方案、辅助码），不带程序。打开的插件出现在「输入方式」里。导入的插件放在设置文件夹的 plugins 里，和内置的同名时用导入的。",
+      "插件只含码表数据（双拼方案、形码方案、辅助码、词库），不带程序。打开的插件出现在「输入方式」里，词库插件即时生效。导入的插件放在设置文件夹的 plugins 里，和内置的同名时用导入的。",
       width: NovaUI.contentWidth))
 
     let column = NSTableColumn(identifier: .init("plugin"))
@@ -262,7 +263,8 @@ final class NovaPluginsPane: NovaSettingsPane, NSTableViewDataSource, NSTableVie
       ("双拼方案", plugins.filter { $0.type == "shuangpin" }),
       ("形码方案", plugins.filter { $0.type == "table" }),
       ("辅助码", plugins.filter { $0.type == "aux" }),
-      ("其他", plugins.filter { $0.type != "shuangpin" && $0.type != "table" && $0.type != "aux" })
+      ("词库", plugins.filter { $0.type == "dict" }),
+      ("其他", plugins.filter { !["shuangpin", "table", "aux", "dict"].contains($0.type) })
     ]
     for (title, items) in groups where !items.isEmpty || title != "其他" {
       rows.append(.header(title))
