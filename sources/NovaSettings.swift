@@ -277,7 +277,7 @@ private struct LayoutTab: View {
   private let firstRun = !NovaOptions.layoutChosen
 
   var body: some View {
-    VStack(alignment: .leading, spacing: keymap == nil ? 12 : 9) {
+    VStack(alignment: .leading, spacing: 12) {
       if firstRun {
         Text("欢迎使用 Nova").font(.title2).bold()
         Text("先选你习惯的打法。以后随时可以在菜单栏的 Nova 菜单 → 设置里改。")
@@ -297,13 +297,12 @@ private struct LayoutTab: View {
         .labelsHidden()
         .frame(maxWidth: .infinity, alignment: .leading)
       }
-      // 方案少时按行数定高，多了再滚动。下面有键位图时矮一些。
-      .frame(height: min(CGFloat(NovaOptions.layouts.count) * 22 + 4, keymap == nil ? (firstRun ? 150 : 200) : (firstRun ? 88 : 132)))
+      // 方案少时按行数定高，多了再滚动。
+      .frame(height: min(CGFloat(NovaOptions.layouts.count) * 22 + 4, firstRun ? 150 : 200))
       .onChange(of: layout) { NovaOptions.layout = $0 }
       .onReceive(NotificationCenter.default.publisher(for: NovaOptions.changed)) { _ in layout = NovaOptions.layout }
-      Text("试一下：选好后打「你好世界」。双拼和全拼学到的词互通，切换不会丢。")
-        .foregroundColor(.secondary)
-      if let keymap { NovaKeymapView(map: keymap) }
+      Text("试一下：选好后打「你好世界」。双拼和全拼学到的词互通，切换不会丢。键位记不住时，菜单栏的 Nova 菜单里有「双拼键位图」。")
+        .foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
       Divider()
       NovaAuxSection()
       Divider()
@@ -317,10 +316,60 @@ private struct LayoutTab: View {
     .padding(8)
   }
 
-  // 选中的双拼方案的键位图，从插件的 keys.tsv 推出来（NovaKeymap）。全拼没有。
-  private var keymap: NovaKeymap? {
-    guard layout != NovaOptions.quanpin.id, let plugin = store.plugin(layout, type: "shuangpin") else { return nil }
-    return NovaKeymap.load(plugin.url)
+}
+
+// 双拼键位图窗口（issue #31）：从菜单栏 Nova 菜单的「双拼键位图」打开，浮在最前，换方案时跟着变。
+// 不放在设置里：设置是改选项的地方，键位图是打字时对照着看的。
+final class NovaKeymapWindow: NSObject {
+  static let shared = NovaKeymapWindow()
+  private var panel: NSPanel?
+
+  /// 当前打法的键位图；全拼或找不到插件时为 nil。
+  static var current: (name: String, map: NovaKeymap)? {
+    let layout = NovaOptions.layout
+    guard layout != NovaOptions.quanpin.id,
+          let plugin = NovaPluginStore.shared.plugin(layout, type: "shuangpin"),
+          let map = NovaKeymap.load(plugin.url) else { return nil }
+    let name = NovaOptions.layouts.first { $0.id == layout }?.name ?? layout
+    return (name, map)
+  }
+
+  func show() {
+    if panel == nil {
+      let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 600, height: 200),
+                          styleMask: [.titled, .closable, .utilityWindow], backing: .buffered, defer: false)
+      panel.title = "双拼键位图"
+      panel.isReleasedWhenClosed = false
+      panel.level = .floating
+      panel.hidesOnDeactivate = false
+      let host = NSHostingView(rootView: NovaKeymapPanelView())
+      panel.contentView = host
+      panel.setContentSize(host.fittingSize)
+      panel.center()
+      self.panel = panel
+    }
+    NSApp.activate(ignoringOtherApps: true)
+    panel?.makeKeyAndOrderFront(nil)
+  }
+}
+
+private struct NovaKeymapPanelView: View {
+  @State private var current = NovaKeymapWindow.current
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 10) {
+      if let current {
+        Text(current.name).font(.headline)
+        NovaKeymapView(map: current.map)
+        Text("键名旁的蓝字是这个键上的声母（和键名相同的不写），下面是韵母。")
+          .font(.system(size: 11)).foregroundColor(.secondary)
+      } else {
+        Text("现在用的是全拼，没有键位图。").foregroundColor(.secondary)
+      }
+    }
+    .padding(16)
+    .fixedSize()
+    .onReceive(NotificationCenter.default.publisher(for: NovaOptions.changed)) { _ in current = NovaKeymapWindow.current }
   }
 }
 

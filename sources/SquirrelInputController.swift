@@ -372,7 +372,7 @@ final class SquirrelInputController: IMKInputController {
     isQuanpinComposing && !rimeAPI.get_option(session, "_chord_typing")
   }
 
-  // 菜单栏的 Nova 菜单：输入方式（单选）、设置、使用说明、使用引导、重新加载设置。
+  // 菜单栏的 Nova 菜单：输入方式（单选）、设置、使用说明、使用引导、双拼键位图（用双拼时）、重新加载设置。
   override func menu() -> NSMenu! {
     let menu = NSMenu()
     let current = NovaOptions.layout
@@ -393,6 +393,12 @@ final class SquirrelInputController: IMKInputController {
     let guide = NSMenuItem(title: "使用引导", action: #selector(openGuide), keyEquivalent: "")
     guide.target = self
     menu.addItem(guide)
+    // 只在用双拼时出现：全拼没有键位图。
+    if NovaOptions.layout != NovaOptions.quanpin.id {
+      let keymap = NSMenuItem(title: "双拼键位图", action: #selector(openKeymap), keyEquivalent: "")
+      keymap.target = self
+      menu.addItem(keymap)
+    }
     let deploy = NSMenuItem(title: "重新加载设置", action: #selector(deploy), keyEquivalent: "`")
     deploy.target = self
     deploy.keyEquivalentModifierMask = [.control, .option]
@@ -420,6 +426,10 @@ final class SquirrelInputController: IMKInputController {
 
   @objc func openGuide() {
     NovaGuideLauncher.open()
+  }
+
+  @objc func openKeymap() {
+    NovaKeymapWindow.shared.show()
   }
 
   @objc func deploy() {

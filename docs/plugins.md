@@ -62,7 +62,7 @@ uk	shuai
 
 ```yaml
 semicolon: true          # 方案用到 ; 键（如微软、搜狗）。默认 false
-keymap:                  # 可选：设置里画键位图用（issue #31）。不写时从 keys.tsv 推出来，见文末「键位图」
+keymap:                  # 可选：画键位图用（issue #31）。不写时从 keys.tsv 推出来，见文末「键位图」
   initials: {zh: v, ch: i, sh: u}
   finals: {iu: q, ei: w, …}
 ```
@@ -240,7 +240,7 @@ lo 和 luo 在自然码里都是 `lo`，有一个就算覆盖（小鹤、微软�
 **迁移。** 两步，各做一次，各记一个标记。第一步（`NovaPluginsMigrated`）：打法的旧值和插件 id 同名，原样保留；`NovaAux` 的 `zrm`、`flypy`、`moqi` 换成 `aux-zrm`、`aux-flypy`、
 `aux-moqi`。第二步（`NovaPluginsSwitchesMigrated`）：正在用的打法和辅助码记成开，哪怕是默认关的新内置方案。选着的插件被删了或坏了，打法回到自然码，辅助码回到自然码形码。
 
-**键位图（issue #31）。** 「输入方式」页在打法列表下面画选中的双拼方案的键位图，全拼不画。内置插件的 manifest
+**键位图（issue #31）。** 菜单栏 Nova 菜单的「双拼键位图」打开一个浮动窗口，画当前双拼方案的键位图（换方案时跟着变）；用全拼时菜单里没有这一项。内置插件的 manifest
 都不写 `keymap`，和导入的插件一样从 `keys.tsv` 推（`NovaKeymap`，在 `NovaPlugins.swift`）：
 - 音节拆成声母和韵母：zh/ch/sh 或单个辅音（y、w 也算声母）；a、o、e 开头的是零声母。
 - 声母画在第一个键上，只画和键名不同的（小鹤 v 上的 zh，智能ABC a 上的 zh）。
@@ -262,6 +262,6 @@ lua 没有 `nova_layout_dir` 时也在这里找）。校验是 `include/NovaPlug
 - 设置里的插件页、`.novaplugin` 文件关联（`WeaselDeployer.exe /importplugin`）和同样的两步迁移。
 - 开关语义和 macOS 一样：同样的默认开列表，只记用户动过的开关，导入时打开，关了的不出现在输入方式里，
   正在用的关不掉；辅助码选择并进「输入方式」页，「管理插件…」跳到插件页。
-- 「输入方式」页的键位图：按上面「键位图」一节的规则从 keys.tsv 推（内置的也一样，manifest 里没有 keymap）。
+- 托盘菜单的「双拼键位图」窗口：按上面「键位图」一节的规则从 keys.tsv 推（内置的也一样，manifest 里没有 keymap）。
 - 选项里加两个开关，设 Rime 选项 `sp_abbrev`（双拼简拼）和 `last_alts`（始终列出最后一个词的备选），默认关；安装包要带上 `lua/nova_last_alts.lua`。自然码打开 `sp_abbrev` 时要有 `plugins/zrm/keys.tsv`。
 - 设置里加「关于」页，内容同 macOS（版本、nova-update、仓库链接、QQ 群、许可、致谢），不联网。
