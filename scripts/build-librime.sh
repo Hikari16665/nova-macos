@@ -1,7 +1,7 @@
 #!/bin/bash
 # 编带 Nova 补丁的 librime，替换 lib/librime.1.dylib。
 #
-# 补丁 nova-lm/librime-nova.patch：全拼、小鹤等双拼方案下，preedit 里没转换的那段输入
+# 补丁 nova-lm/librime-nova.patch：全拼、小鹤等双拼方案下，preedit 和未转换上屏里没转换的那段输入
 # 按 nova_qp_map 换回用户打的字母（不再露出内部的自然码编码）。自然码下行为不变。
 #
 # 编译配置照官方 1.16.0 发布版：arm64 + x86_64 通用二进制，最低 macOS 13，

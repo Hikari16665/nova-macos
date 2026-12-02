@@ -1,5 +1,64 @@
+diff --git a/src/rime/commit_history.cc b/src/rime/commit_history.cc
+index 622ceeb..70160df 100644
+--- a/src/rime/commit_history.cc
++++ b/src/rime/commit_history.cc
+@@ -30,6 +30,16 @@ void CommitHistory::Push(const KeyEvent& key_event) {
+ }
+ 
+ void CommitHistory::Push(const Composition& composition, const string& input) {
++  Push(composition, input, nullptr);
++}
++
++void CommitHistory::Push(
++    const Composition& composition,
++    const string& input,
++    const std::function<string(size_t, size_t)>& raw_span) {
++  auto span = [&](size_t s, size_t e) {
++    return raw_span ? raw_span(s, e) : input.substr(s, e - s);
++  };
+   CommitRecord* last = NULL;
+   size_t end = 0;
+   for (const Segment& seg : composition) {
+@@ -49,12 +59,12 @@ void CommitHistory::Push(const Composition& composition, const string& input) {
+       end = cand->end();
+     } else {
+       // no translation for the segment
+-      Push({"raw", input.substr(seg.start, seg.end - seg.start)});
++      Push({"raw", span(seg.start, seg.end)});
+       end = seg.end;
+     }
+   }
+   if (input.length() > end) {
+-    Push({"raw", input.substr(end)});
++    Push({"raw", span(end, input.length())});
+   }
+ }
+ 
+diff --git a/src/rime/commit_history.h b/src/rime/commit_history.h
+index 03b0714..7aa2e19 100644
+--- a/src/rime/commit_history.h
++++ b/src/rime/commit_history.h
+@@ -7,6 +7,7 @@
+ #ifndef RIME_COMMIT_HISTORY_H_
+ #define RIME_COMMIT_HISTORY_H_
+ 
++#include <functional>
+ #include <rime/common.h>
+ 
+ namespace rime {
+@@ -28,6 +29,10 @@ class CommitHistory : public list<CommitRecord> {
+   void Push(const CommitRecord& record);
+   void Push(const KeyEvent& key_event);
+   void Push(const Composition& composition, const string& input);
++  // Nova：同 Composition::GetCommitText，未转换的原始输入按 raw_span 记录打的字母。
++  void Push(const Composition& composition,
++            const string& input,
++            const std::function<string(size_t, size_t)>& raw_span);
+   string repr() const;
+   string latest_text() const { return empty() ? string() : back().text; }
+ };
 diff --git a/src/rime/composition.cc b/src/rime/composition.cc
-index 63820ff..2a0ec6a 100644
+index 63820ff..2c7089c 100644
 --- a/src/rime/composition.cc
 +++ b/src/rime/composition.cc
 @@ -24,6 +24,18 @@ bool Composition::HasFinishedComposition() const {
@@ -56,8 +115,38 @@ index 63820ff..2a0ec6a 100644
    }
    // insert soft cursor and prompt string.
    auto prompt = caret + GetPrompt();
+@@ -100,6 +112,14 @@ string Composition::GetPrompt() const {
+ }
+ 
+ string Composition::GetCommitText() const {
++  return GetCommitText(nullptr);
++}
++
++string Composition::GetCommitText(
++    const std::function<string(size_t, size_t)>& raw_span) const {
++  auto span = [&](size_t s, size_t e) {
++    return raw_span ? raw_span(s, e) : input_.substr(s, e - s);
++  };
+   string result;
+   size_t end = 0;
+   for (const Segment& seg : *this) {
+@@ -109,12 +129,12 @@ string Composition::GetCommitText() const {
+     } else {
+       end = seg.end;
+       if (!seg.HasTag("phony")) {
+-        result += input_.substr(seg.start, seg.end - seg.start);
++        result += span(seg.start, seg.end);
+       }
+     }
+   }
+   if (input_.length() > end) {
+-    result += input_.substr(end);
++    result += span(end, input_.length());
+   }
+   return result;
+ }
 diff --git a/src/rime/composition.h b/src/rime/composition.h
-index 428f19e..969cfbf 100644
+index 428f19e..9c1888d 100644
 --- a/src/rime/composition.h
 +++ b/src/rime/composition.h
 @@ -7,6 +7,7 @@
@@ -68,7 +157,7 @@ index 428f19e..969cfbf 100644
  #include <rime/segmentation.h>
  
  namespace rime {
-@@ -26,6 +27,12 @@ class Composition : public Segmentation {
+@@ -26,8 +27,17 @@ class Composition : public Segmentation {
    Preedit GetPreedit(const string& full_input,
                       size_t caret_pos,
                       const string& caret) const;
@@ -80,49 +169,130 @@ index 428f19e..969cfbf 100644
 +                     const std::function<string(size_t, size_t)>& raw_span) const;
    string GetPrompt() const;
    string GetCommitText() const;
++  // Nova：同 GetPreedit，未转换的原始输入按 raw_span 换回打的字母（如 commit_code）。
++  string GetCommitText(
++      const std::function<string(size_t, size_t)>& raw_span) const;
    string GetScriptText(bool keep_selection = true) const;
+   RIME_DLL string GetDebugText() const;
+   // Returns text of the last segment before the given position.
 diff --git a/src/rime/context.cc b/src/rime/context.cc
-index ec840a3..77713d8 100644
+index ec840a3..9a6118c 100644
 --- a/src/rime/context.cc
 +++ b/src/rime/context.cc
-@@ -41,8 +41,39 @@ string Context::GetSoftCursor() const {
-   return get_option("soft_cursor") ? kCaretSymbol : string();
- }
+@@ -15,9 +15,64 @@ namespace rime {
+ 
+ const string kSelectedBeforeEditing = "selected_before_editing";
  
 +// Nova：全拼、别家双拼的输入是自然码内部编码（全拼 xing 是 xy，见 nova_quanpin.lua）。
 +// nova_quanpin 发布 nova_qp_raw（打的字母）和 nova_qp_map（输入每个位置 0..#输入
-+// 对应的打的字母位置，逗号分隔）。有这两个属性时，preedit 里没转换的输入按它换回打的字母，
-+// 面板和应用内嵌显示都看不到内部编码（nova-windows#9）。候选自己的 preedit 由
-+// lua/nova_raw_preedit.lua 换。自然码下两个属性为空，行为和原版一样。
- Preedit Context::GetPreedit() const {
--  return composition_.GetPreedit(input_, caret_pos_, GetSoftCursor());
++// 对应的打的字母位置，逗号分隔）。有这两个属性时，preedit、未转换上屏与提交历史按它
++// 换回打的字母（nova-windows#9）。自然码下两个属性为空，行为和原版一样。
++std::function<string(size_t, size_t)> Context::GetRawSpan() const {
 +  const string raw = get_property("nova_qp_raw");
 +  const string map_text = get_property("nova_qp_map");
 +  if (raw.empty() || map_text.empty())
-+    return composition_.GetPreedit(input_, caret_pos_, GetSoftCursor());
++    return nullptr;
 +  vector<size_t> map;
 +  size_t from = 0;
 +  while (from <= map_text.size()) {
 +    size_t comma = map_text.find(',', from);
 +    if (comma == string::npos)
 +      comma = map_text.size();
++    const string token = map_text.substr(from, comma - from);
++    if (token.empty() || token[0] < '0' || token[0] > '9')
++      return nullptr;
 +    try {
-+      map.push_back(std::stoul(map_text.substr(from, comma - from)));
++      size_t parsed = 0;
++      size_t pos = std::stoul(token, &parsed);
++      if (parsed != token.size() || pos > raw.size() ||
++          (!map.empty() && pos < map.back()))
++        return nullptr;
++      map.push_back(pos);
 +    } catch (...) {
-+      map.clear();
-+      break;
++      return nullptr;
 +    }
 +    from = comma + 1;
 +  }
 +  if (map.size() != input_.size() + 1)
-+    return composition_.GetPreedit(input_, caret_pos_, GetSoftCursor());
-+  auto raw_span = [&](size_t s, size_t e) -> string {
-+    if (s > e || e >= map.size() || map[s] > map[e] || map[e] > raw.size())
-+      return input_.substr(std::min(s, input_.size()),
-+                           e > s ? e - s : 0);
-+    return raw.substr(map[s], map[e] - map[s]);
++    return nullptr;
++  const string input = input_;
++  return [raw = std::move(raw), map = std::move(map), input](
++             size_t s, size_t e) -> string {
++    if (s == e)
++      return string();
++    if (s > e || e >= map.size()) {
++      size_t start = std::min(s, input.size());
++      return input.substr(start, e > start ? e - start : 0);
++    }
++    // 末尾无码单元（如全拼末尾的隔音符 '）不占 input 字节，map.back() < raw.size()；
++    // 切片直达 input 末尾时一并带上。
++    size_t raw_end = (e == input.size()) ? raw.size() : map[e];
++    return raw.substr(map[s], raw_end - map[s]);
 +  };
-+  return composition_.GetPreedit(input_, caret_pos_, GetSoftCursor(), raw_span);
++}
++
+ bool Context::Commit() {
+   if (!IsComposing())
+     return false;
++  // 光标在输入中间时，composition_.input() 只含光标前那段；上屏前补回完整输入，
++  // 避免 commit_code / CommitRawInput 丢掉光标后的未确认输入（保留已确认前段）。
++  const string& comp_input = composition_.input();
++  if (comp_input.size() < input_.size() &&
++      input_.compare(0, comp_input.size(), comp_input) == 0) {
++    composition_.Reset(input_);
++  }
+   // notify the engine and interesting components
+   commit_notifier_(this);
+   // start over
+@@ -28,6 +83,11 @@ bool Context::Commit() {
+ string Context::GetCommitText() const {
+   if (get_option("dumb"))
+     return string();
++  const string& comp_input = composition_.input();
++  if (input_.compare(0, comp_input.size(), comp_input) == 0) {
++    if (auto raw_span = GetRawSpan())
++      return composition_.GetCommitText(raw_span);
++  }
+   return composition_.GetCommitText();
  }
  
- bool Context::IsComposing() const {
+@@ -41,7 +101,12 @@ string Context::GetSoftCursor() const {
+   return get_option("soft_cursor") ? kCaretSymbol : string();
+ }
+ 
++// Nova：未转换的输入按 nova_qp_raw/nova_qp_map 换回打的字母，面板和应用内嵌显示
++// 都看不到内部编码（nova-windows#9）。候选自己的 preedit 由 lua/nova_raw_preedit.lua 换。
+ Preedit Context::GetPreedit() const {
++  if (auto raw_span = GetRawSpan())
++    return composition_.GetPreedit(input_, caret_pos_, GetSoftCursor(),
++                                   raw_span);
+   return composition_.GetPreedit(input_, caret_pos_, GetSoftCursor());
+ }
+ 
+diff --git a/src/rime/context.h b/src/rime/context.h
+index d526130..780d9f8 100644
+--- a/src/rime/context.h
++++ b/src/rime/context.h
+@@ -32,6 +32,8 @@ class RIME_DLL Context {
+   string GetCommitText() const;
+   string GetScriptText() const;
+   Preedit GetPreedit() const;
++  // Nova：全拼、别家双拼下返回把内部编码区间换回打的字母的映射函数；自然码返回空函数。
++  std::function<string(size_t, size_t)> GetRawSpan() const;
+   bool IsComposing() const;
+   bool HasMenu() const;
+   an<Candidate> GetSelectedCandidate() const;
+diff --git a/src/rime/engine.cc b/src/rime/engine.cc
+index 4a54f64..29c6159 100644
+--- a/src/rime/engine.cc
++++ b/src/rime/engine.cc
+@@ -249,7 +249,8 @@ void ConcreteEngine::CommitText(string text) {
+ }
+ 
+ void ConcreteEngine::OnCommit(Context* ctx) {
+-  context_->commit_history().Push(ctx->composition(), ctx->input());
++  context_->commit_history().Push(ctx->composition(), ctx->input(),
++                                  ctx->GetRawSpan());
+   string text = ctx->GetCommitText();
+   FormatText(&text);
+   DLOG(INFO) << "committing composition: " << text;
