@@ -10,7 +10,6 @@
 //
 
 import AppKit
-import SwiftUI
 
 extension NovaOptions {
   private static let inlineCandidateKey = "NovaInlineCandidate"
@@ -31,26 +30,30 @@ extension NovaOptions {
   }
 }
 
-struct NovaFrontendSection: View {
-  @State private var inlineCandidate = NovaOptions.inlineCandidate
-    ?? (NSApp.squirrelAppDelegate.panel?.inlineCandidate ?? false)
-  @State private var capsShift = NovaOptions.capsShiftToChinese
+// 「选项」页底部的「输入框与按键」一栏。
+final class NovaFrontendSection: NSStackView {
+  private let inlineCandidate = NovaUI.checkbox("内嵌候选：首选直接显示在输入框里（代替全角空格占位）") { NovaOptions.inlineCandidate = $0 }
+  private let capsShift = NovaUI.checkbox("大写锁定时单按 Shift：关掉大写锁定，切回中文") { NovaOptions.capsShiftToChinese = $0 }
 
-  var body: some View {
-    VStack(alignment: .leading, spacing: 10) {
-      Text("输入框与按键").font(.headline)
-      Toggle("内嵌候选：首选直接显示在输入框里（代替全角空格占位）", isOn: Binding(
-        get: { inlineCandidate },
-        set: {
-          inlineCandidate = $0
-          NovaOptions.inlineCandidate = $0
-        }))
-      Toggle("大写锁定时单按 Shift：关掉大写锁定，切回中文", isOn: Binding(
-        get: { capsShift },
-        set: {
-          capsShift = $0
-          NovaOptions.capsShiftToChinese = $0
-        }))
-    }
+  init() {
+    super.init(frame: .zero)
+    orientation = .vertical
+    alignment = .leading
+    spacing = 10
+    addArrangedSubview(NovaUI.headline("输入框与按键"))
+    addArrangedSubview(inlineCandidate)
+    addArrangedSubview(capsShift)
+    refresh()
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) { fatalError() }
+
+  /// 按存着的值设勾。面板里没设过内嵌候选时，按 yaml 读出来的（候选面板里记着）。
+  func refresh() {
+    // 不用 NSApp.squirrelAppDelegate：--settings-preview 没有 app delegate，强转会崩。
+    let yaml = (NSApp.delegate as? SquirrelApplicationDelegate)?.panel?.inlineCandidate ?? false
+    inlineCandidate.state = (NovaOptions.inlineCandidate ?? yaml) ? .on : .off
+    capsShift.state = NovaOptions.capsShiftToChinese ? .on : .off
   }
 }

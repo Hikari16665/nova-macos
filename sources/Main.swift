@@ -7,7 +7,6 @@
 
 import Foundation
 import InputMethodKit
-import SwiftUI
 
 @main
 struct SquirrelApp {
@@ -68,28 +67,79 @@ struct SquirrelApp {
           panel.hide()
           return true
         case "--settings-preview":
-          // 开发用：把设置窗口的一页画成 PNG（浅色）。只读设置，不写 UserDefaults、不碰 Rime。
-          // 用法：Squirrel --settings-preview <layout|plugins|options|help|advanced|about> <out.png> [-NovaUserDir 目录 -NovaLayout flypy …]
+          // 开发用：把设置窗口的一页（连同标题栏和页签工具栏）或双拼键位图画成 PNG。只读设置，不写 UserDefaults、不碰 Rime。
+          // 用法：Squirrel --settings-preview <layout|options|appearance|plugins|help|advanced|about|keymap|editor> <out.png> [light|dark]
+          //       [-NovaUserDir 目录 -NovaLayout flypy …]
           // 后面的 -键 值 进 NSArgumentDomain，只盖住读到的值，不会写进真正的设置。
+          // 环境变量 NOVA_PREVIEW_TIMING=1 时另外打印每一页切过去的用时（毫秒）。
+          // 以前的版本画「选项」页时强转 NSApp.squirrelAppDelegate（这里没有 app delegate），进程直接崩掉；
+          // 别的页没复现出卡住，之前看到的「卡住」多半就是这个。现在不碰 app delegate，画完直接 exit，
+          // 另有 20 秒的看门狗，不会留下挂着的进程。
+          DispatchQueue.global().asyncAfter(deadline: .now() + 20) {
+            FileHandle.standardError.write(Data("settings-preview: 20 秒没画完，退出\n".utf8))
+            exit(2)
+          }
           _ = NSApplication.shared
           NSApp.setActivationPolicy(.accessory)
-          let tabs: [String: NovaSettingsView.Tab] = ["layout": .layout, "plugins": .plugins, "options": .options, "help": .help,
-                                                      "advanced": .advanced, "about": .about]
-          let host = NSHostingView(rootView: NovaSettingsView(tab: tabs[args[2]] ?? .layout))
-          host.frame = NSRect(x: 0, y: 0, width: 632, height: 592)
-          let window = NSWindow(contentRect: host.frame, styleMask: [.titled], backing: .buffered, defer: false)
-          window.appearance = NSAppearance(named: .aqua)
-          window.contentView = host
-          window.setFrameOrigin(NSPoint(x: -3000, y: -3000))
+          NSApp.appearance = NSAppearance(named: args.count > 4 && args[4] == "dark" ? .darkAqua : .aqua)
+          func spin(_ seconds: Double) { RunLoop.main.run(until: Date().addingTimeInterval(seconds)) }
+          let window: NSWindow
+          if args[2] == "keymap" {
+            window = NovaKeymapWindow.shared.prepare()
+          } else if args[2] == "editor" {
+            // 主题编辑器，编辑「跟随系统」下当前深浅色用的那个主题（只在内存里，不存）。
+            let id = NovaThemes.selection == NovaThemes.auto ? (NovaThemes.systemDark ? NovaThemes.darkID : NovaThemes.lightID) : NovaThemes.selection
+            window = NovaThemeEditorWindow.prepare(theme: NovaThemes.theme(id: id).copy(), id: id)
+          } else {
+            let tabs: [String: NovaSettingsWindow.Tab] = ["layout": .layout, "options": .options, "appearance": .appearance,
+                                                          "plugins": .plugins, "help": .help, "advanced": .advanced, "about": .about]
+            window = NovaSettingsWindow.shared.prepare(tab: tabs[args[2]] ?? .layout)
+          }
+          // NOVA_PREVIEW_STATE=1：只在内存里摆出「换辅助码编译中」和插件页的状态行，看这两块的样子（不写文件、不编译）。
+          // 状态行先设一句再换一句，看改了以后画的是不是新的。
+          if ProcessInfo.processInfo.environment["NOVA_PREVIEW_STATE"] != nil {
+            let builder = NovaAuxBuilder.shared
+            builder.running = true
+            builder.stage = 2
+            builder.fraction = 0.42
+            builder.elapsed = 6
+            NovaPluginStore.shared.message = "已导入「测试方案」（双拼方案）。"
+            spin(0.1)
+            NovaPluginStore.shared.message = "已删除「测试方案」。"
+          }
+          // 窗口要在屏幕上（工具栏才排版），设成全透明，不会在屏幕上闪一下。
+          window.alphaValue = 0
           window.orderFrontRegardless()
-          for _ in 0..<20 { RunLoop.main.run(until: Date().addingTimeInterval(0.05)) }
-          host.layoutSubtreeIfNeeded()
-          if let rep = host.bitmapImageRepForCachingDisplay(in: host.bounds) {
-            host.cacheDisplay(in: host.bounds, to: rep)
+          spin(0.3)
+          if ProcessInfo.processInfo.environment["NOVA_PREVIEW_TIMING"] != nil {
+            print("窗口 \(window.frame)，屏幕可用 \(window.screen?.visibleFrame ?? .zero)")
+          }
+          if ProcessInfo.processInfo.environment["NOVA_PREVIEW_TIMING"] != nil && !["keymap", "editor"].contains(args[2]) {
+            let target = NovaSettingsWindow.shared.selectedTab
+            for round in ["第一轮", "第二轮"] {
+              var line = [String]()
+              for tab in NovaSettingsWindow.Tab.allCases + [target] {
+                // 切页本身 / 排版 / 画出来，分开计时。
+                let start = CACurrentMediaTime()
+                NovaSettingsWindow.shared.select(tab)
+                let selected = CACurrentMediaTime()
+                window.contentView?.layoutSubtreeIfNeeded()
+                let laidOut = CACurrentMediaTime()
+                window.displayIfNeeded()
+                let end = CACurrentMediaTime()
+                line.append(String(format: "%d:%.1f/%.1f/%.1f", tab.rawValue, (selected - start) * 1000, (laidOut - selected) * 1000,
+                                   (end - laidOut) * 1000))
+                spin(0.3)
+              }
+              print("切页用时（毫秒）\(round)：" + line.joined(separator: " ") + String(format: "　窗口高 %.0f", window.frame.height))
+            }
+          }
+          spin(0.3)
+          if let frame = window.contentView?.superview, let rep = frame.bitmapImageRepForCachingDisplay(in: frame.bounds) {
+            frame.cacheDisplay(in: frame.bounds, to: rep)
             try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: args[3]))
           }
-          window.orderOut(nil)
-          return true
+          exit(0)
 #endif
         case "--reload":
           DistributedNotificationCenter.default().postNotificationName(.init("NovaSquirrelReloadNotification"), object: nil)

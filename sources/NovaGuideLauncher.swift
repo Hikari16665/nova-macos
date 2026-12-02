@@ -179,7 +179,7 @@ enum NovaGuideLauncher {
       NovaOptions.layout = id
     }
     distributed.addObserver(forName: showSettings, object: nil, queue: .main) { note in
-      let tabs: [String: NovaSettingsView.Tab] = ["layout": .layout, "options": .options, "appearance": .appearance,
+      let tabs: [String: NovaSettingsWindow.Tab] = ["layout": .layout, "options": .options, "appearance": .appearance,
                                                    "plugins": .plugins, "help": .help, "advanced": .advanced]
       NovaSettingsWindow.shared.show(tab: tabs[note.userInfo?["tab"] as? String ?? ""] ?? .layout)
     }

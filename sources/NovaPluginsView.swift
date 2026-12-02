@@ -7,7 +7,7 @@
 //
 
 import AppKit
-import SwiftUI
+import Combine
 import UniformTypeIdentifiers
 
 final class NovaPluginStore: ObservableObject {
@@ -139,102 +139,262 @@ final class NovaPluginStore: ObservableObject {
 
 // MARK: - 设置的「插件」页
 
-struct NovaPluginsTab: View {
-  @ObservedObject private var store = NovaPluginStore.shared
-  @ObservedObject private var builder = NovaAuxBuilder.shared
-  @State private var selection: String?
-  /// 等确认删除的插件。用 SwiftUI 的 alert：在设置窗口上弹成 sheet，一次只有一个；
+// 列表按双拼方案、辅助码、其他分组，每行一个开关。插件导入、删除、开关，打法、辅助码换了（正在用的那个关不掉），
+// 都马上刷新；选中的行按 plugin.key 保留。底部的状态行可选中，每次直接改 stringValue。
+final class NovaPluginsPane: NovaSettingsPane, NSTableViewDataSource, NSTableViewDelegate {
+  private enum Row {
+    case header(String)
+    case plugin(NovaPlugin)
+  }
+
+  private let store = NovaPluginStore.shared
+  private var rows = [Row]()
+  private let table = NSTableView()
+  private var selectedKey: String?
+  /// 等确认删除的插件。确认框是挂在设置窗口上的 sheet，一次只有一个；
   /// NSAlert.runModal 在输入法进程里不会到最前面，点几下就叠几个。
-  @State private var pendingDelete: NovaPlugin?
+  private var pendingDelete: NovaPlugin?
+  private var importButton: NSButton?
+  private var deleteButton: NSButton?
+  private let spinner = NSProgressIndicator()
+  private let checking = NovaUI.label("正在校验…", color: .secondaryLabelColor)
+  private let message = NovaUI.wrapping("", width: NovaUI.contentWidth - 4, selectable: true)
+  private let messageScroll: NSScrollView
+  private var messageHeight: NSLayoutConstraint?
+  private var subscriptions = Set<AnyCancellable>()
+  private var observers = [NSObjectProtocol]()
+  private var scheduled = false
+  private static let textWidth = NovaUI.contentWidth - 110
+  private var shownSignature = [String]()
 
-  private var selected: NovaPlugin? { store.plugins.first { $0.key == selection } }
-
-  var body: some View {
-    VStack(alignment: .leading, spacing: 10) {
-      Text("插件只含码表数据（双拼方案、辅助码），不带程序。打开的插件出现在「输入方式」里。导入的插件放在设置文件夹的 plugins 里，和内置的同名时用导入的。")
-        .foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
-      List(selection: $selection) {
-        section("双拼方案", store.plugins.filter { $0.type == "shuangpin" })
-        section("辅助码", store.plugins.filter { $0.type == "aux" })
-        let other = store.plugins.filter { $0.type != "shuangpin" && $0.type != "aux" }
-        if !other.isEmpty { section("其他", other) }
-      }
-      .frame(minHeight: 260)
-      HStack {
-        Button("导入插件…") { choose() }.disabled(store.importing)
-        Button("删除") { pendingDelete = selected }
-          .disabled(selected == nil || selected?.builtin == true || pendingDelete != nil)
-        if store.importing {
-          ProgressView().controlSize(.small)
-          Text("正在校验…").foregroundColor(.secondary)
-        }
-        Spacer()
-        Button("打开插件文件夹") {
-          try? FileManager.default.createDirectory(at: NovaPluginStore.userDir, withIntermediateDirectories: true)
-          NSWorkspace.shared.open(NovaPluginStore.userDir)
-        }
-      }
-      if let message = store.message {
-        ScrollView {
-          // 用 AppKit 的 NSTextField：SwiftUI 可选中的 Text 在 macOS 上内容变了不重绘（删除后还显示「已导入…」）。
-          StatusLabel(text: message, isError: store.messageIsError)
-            .frame(maxWidth: .infinity, alignment: .leading)
-        }
-        .frame(maxHeight: 90)
-      }
-    }
-    .padding(8)
-    .onAppear { store.reload() }
-    .alert("删除插件「\(pendingDelete?.name ?? "")」？", isPresented: Binding(
-      get: { pendingDelete != nil }, set: { if !$0 { pendingDelete = nil } }
-    ), presenting: pendingDelete) { plugin in
-      Button("删除", role: .destructive) {
-        store.delete(plugin)
-        selection = nil
-        pendingDelete = nil
-      }
-      Button("取消", role: .cancel) { pendingDelete = nil }
-    } message: { plugin in
-      Text(plugin.overrides ? "删除后回到内置的同名方案。" : "正在用它的话，会换回自然码。")
+  /// 一行画出来要用到的全部内容，比较它决定要不要重载列表。
+  private static func signature(_ row: Row) -> String {
+    switch row {
+    case .header(let title): return "#" + title
+    case .plugin(let plugin):
+      let store = NovaPluginStore.shared
+      return [plugin.key, plugin.name, plugin.version, plugin.author, plugin.license, plugin.source,
+              String(plugin.overrides), String(plugin.usable && store.inUse(plugin)), String(store.isEnabled(plugin))]
+        .joined(separator: "\u{1f}") + plugin.problems.joined(separator: "\u{1f}")
     }
   }
 
-  private func section(_ title: String, _ items: [NovaPlugin]) -> some View {
-    Section(title) {
-      ForEach(items, id: \.key) { plugin in
-        row(plugin).tag(plugin.key)
-      }
+  override init(title: String) {
+    messageScroll = NovaUI.scrolling(message)
+    super.init(title: title)
+  }
+
+  private var selected: NovaPlugin? { store.plugins.first { $0.key == selectedKey } }
+
+  override func build() {
+    stack.spacing = 10
+    stack.addArrangedSubview(NovaUI.wrapping(
+      "插件只含码表数据（双拼方案、辅助码），不带程序。打开的插件出现在「输入方式」里。导入的插件放在设置文件夹的 plugins 里，和内置的同名时用导入的。",
+      width: NovaUI.contentWidth))
+
+    let column = NSTableColumn(identifier: .init("plugin"))
+    column.resizingMask = .autoresizingMask
+    table.addTableColumn(column)
+    table.headerView = nil
+    table.usesAutomaticRowHeights = true
+    table.floatsGroupRows = false
+    table.style = .inset
+    table.columnAutoresizingStyle = .uniformColumnAutoresizingStyle
+    table.dataSource = self
+    table.delegate = self
+    let list = NSScrollView()
+    list.documentView = table
+    list.hasVerticalScroller = true
+    list.autohidesScrollers = true
+    list.borderType = .bezelBorder
+    stack.addFullWidth(list)
+    list.heightAnchor.constraint(equalToConstant: 300).isActive = true
+
+    spinner.style = .spinning
+    spinner.controlSize = .small
+    spinner.isDisplayedWhenStopped = false
+    let importButton = NovaUI.button("导入插件…") { [weak self] _ in self?.choose() }
+    let deleteButton = NovaUI.button("删除") { [weak self] _ in self?.confirmDelete() }
+    let folder = NovaUI.button("打开插件文件夹") { _ in
+      try? FileManager.default.createDirectory(at: NovaPluginStore.userDir, withIntermediateDirectories: true)
+      NSWorkspace.shared.open(NovaPluginStore.userDir)
+    }
+    self.importButton = importButton
+    self.deleteButton = deleteButton
+    stack.addFullWidth(NovaUI.hstack([importButton, deleteButton, spinner, checking, NovaUI.spacer(), folder], alignment: .centerY))
+
+    stack.addFullWidth(messageScroll)
+    messageHeight = messageScroll.heightAnchor.constraint(equalToConstant: 0)
+    messageHeight?.isActive = true
+    messageScroll.isHidden = true
+
+    refresh()
+    // @Published 在改值之前发通知：下一轮主线程再读，连着改几个值也只刷新一次。
+    store.objectWillChange.sink { [weak self] _ in self?.scheduleRefresh() }.store(in: &subscriptions)
+    // 正在用的插件关不掉：换辅助码编译中、编完，「正在使用」跟着变。进度每 0.1 秒一次，不跟。
+    let builder = NovaAuxBuilder.shared
+    builder.$running.dropFirst().sink { [weak self] _ in self?.scheduleRefresh() }.store(in: &subscriptions)
+    builder.$target.dropFirst().sink { [weak self] _ in self?.scheduleRefresh() }.store(in: &subscriptions)
+    for name in [NovaOptions.changed, NovaAux.changed, NovaPluginStore.didChange] {
+      observers.append(NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+        self?.scheduleRefresh()
+      })
     }
   }
 
-  private func row(_ plugin: NovaPlugin) -> some View {
+  private func scheduleRefresh() {
+    guard !scheduled else { return }
+    scheduled = true
+    DispatchQueue.main.async {
+      self.scheduled = false
+      self.refresh()
+    }
+  }
+
+  private func refresh() {
+    let plugins = store.plugins
+    var rows = [Row]()
+    let groups: [(String, [NovaPlugin])] = [
+      ("双拼方案", plugins.filter { $0.type == "shuangpin" }),
+      ("辅助码", plugins.filter { $0.type == "aux" }),
+      ("其他", plugins.filter { $0.type != "shuangpin" && $0.type != "aux" })
+    ]
+    for (title, items) in groups where !items.isEmpty || title != "其他" {
+      rows.append(.header(title))
+      rows += items.map { .plugin($0) }
+    }
+    // 行的内容没变（只是别的设置变了）就不重载列表：重载要重新算每一行的高度。
+    let signature = rows.map(Self.signature)
+    if signature != shownSignature {
+      shownSignature = signature
+      self.rows = rows
+      table.reloadData()
+    }
+    let key = selectedKey
+    if let key, let index = rows.firstIndex(where: { if case .plugin(let plugin) = $0 { plugin.key == key } else { false } }) {
+      table.selectRowIndexes([index], byExtendingSelection: false)
+    } else {
+      selectedKey = nil
+      table.deselectAll(nil)
+    }
+    updateControls()
+  }
+
+  private func updateControls() {
+    importButton?.isEnabled = !store.importing
+    deleteButton?.isEnabled = selected.map { !$0.builtin } == true && pendingDelete == nil
+    checking.isHidden = !store.importing
+    if store.importing { spinner.startAnimation(nil) } else { spinner.stopAnimation(nil) }
+    let text = store.message ?? ""
+    // 选中过的文字在字段编辑器里：先收起，不然改了 stringValue 还显示旧的。
+    if message.currentEditor() != nil { message.abortEditing() }
+    if message.stringValue != text { message.stringValue = text }
+    message.textColor = store.messageIsError ? .systemRed : .secondaryLabelColor
+    let height = text.isEmpty ? 0 : min(ceil(message.fittingSize.height), 90)
+    if messageScroll.isHidden != text.isEmpty || messageHeight?.constant != height {
+      messageScroll.isHidden = text.isEmpty
+      messageHeight?.constant = height
+      refit()
+    }
+  }
+
+  // MARK: 列表
+
+  func numberOfRows(in tableView: NSTableView) -> Int { rows.count }
+
+  func tableView(_ tableView: NSTableView, isGroupRow row: Int) -> Bool {
+    if case .header = rows[row] { return true }
+    return false
+  }
+
+  func tableView(_ tableView: NSTableView, shouldSelectRow row: Int) -> Bool {
+    if case .plugin = rows[row] { return true }
+    return false
+  }
+
+  func tableViewSelectionDidChange(_ notification: Notification) {
+    let row = table.selectedRow
+    if row >= 0, case .plugin(let plugin) = rows[row] { selectedKey = plugin.key } else { selectedKey = nil }
+    updateControls()
+  }
+
+  func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
+    switch rows[row] {
+    case .header(let title):
+      let cell = NSTableCellView()
+      let label = NovaUI.label(title, font: NovaUI.headlineFont, color: .secondaryLabelColor)
+      label.translatesAutoresizingMaskIntoConstraints = false
+      cell.addSubview(label)
+      NSLayoutConstraint.activate([
+        label.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 2),
+        label.topAnchor.constraint(equalTo: cell.topAnchor, constant: 6),
+        label.bottomAnchor.constraint(equalTo: cell.bottomAnchor, constant: -2)
+      ])
+      return cell
+    case .plugin(let plugin):
+      return cell(plugin)
+    }
+  }
+
+  private func cell(_ plugin: NovaPlugin) -> NSView {
     let inUse = plugin.usable && store.inUse(plugin)
-    return HStack(alignment: .top, spacing: 10) {
-      VStack(alignment: .leading, spacing: 2) {
-        HStack(spacing: 6) {
-          Text(plugin.name).bold()
-          Text(plugin.builtin ? "内置" : plugin.overrides ? "已导入，替换内置" : "已导入")
-            .font(.caption).foregroundColor(.secondary)
-          if !plugin.version.isEmpty { Text(plugin.version).font(.caption).foregroundColor(.secondary) }
-        }
-        Text("作者：\(plugin.author)　许可：\(plugin.license)").font(.caption).foregroundColor(.secondary)
-        if !plugin.source.isEmpty {
-          Text("来源：\(plugin.source)").font(.caption).foregroundColor(.secondary).lineLimit(2)
-        }
-        if inUse {
-          Text("正在使用，先在「输入方式」里换一个再关").font(.caption).foregroundColor(.secondary)
-        }
-        ForEach(plugin.problems, id: \.self) { problem in
-          Text(problem).font(.caption).foregroundColor(.red).fixedSize(horizontal: false, vertical: true)
-        }
-      }
-      Spacer()
-      Toggle("", isOn: Binding(get: { inUse || store.isEnabled(plugin) }, set: { store.setEnabled(plugin, $0) }))
-        .toggleStyle(.switch)
-        .labelsHidden()
-        .disabled(inUse || !plugin.usable)
+    let small = NovaUI.captionFont
+    var title: [NSView] = [NovaUI.label(plugin.name, font: NovaUI.headlineFont),
+                           NovaUI.label(plugin.builtin ? "内置" : plugin.overrides ? "已导入，替换内置" : "已导入",
+                                        font: small, color: .secondaryLabelColor)]
+    if !plugin.version.isEmpty { title.append(NovaUI.label(plugin.version, font: small, color: .secondaryLabelColor)) }
+    var lines: [NSView] = [NovaUI.hstack(title, spacing: 6),
+                           NovaUI.label("作者：\(plugin.author)　许可：\(plugin.license)", font: small, color: .secondaryLabelColor)]
+    if !plugin.source.isEmpty {
+      let source = NovaUI.wrapping("来源：\(plugin.source)", width: Self.textWidth, font: small)
+      source.maximumNumberOfLines = 2
+      source.lineBreakMode = .byTruncatingTail
+      lines.append(source)
     }
-    .padding(.vertical, 2)
+    if inUse { lines.append(NovaUI.label("正在使用，先在「输入方式」里换一个再关", font: small, color: .secondaryLabelColor)) }
+    lines += plugin.problems.map { NovaUI.wrapping($0, width: Self.textWidth, font: small, color: .systemRed) }
+
+    let toggle = NSSwitch()
+    toggle.state = inUse || store.isEnabled(plugin) ? .on : .off
+    toggle.isEnabled = !inUse && plugin.usable
+    toggle.onAction { [weak self] control in
+      let on = (control as? NSSwitch)?.state == .on
+      // 正在用的关不掉：setEnabled 返回 false 时按实际状态重画。
+      if !(self?.store.setEnabled(plugin, on) ?? false) { self?.scheduleRefresh() }
+    }
+    let row = NovaUI.hstack([NovaUI.vstack(lines, spacing: 2), NovaUI.spacer(), toggle], spacing: 10, alignment: .top)
+    row.translatesAutoresizingMaskIntoConstraints = false
+    let cell = NSTableCellView()
+    cell.addSubview(row)
+    NSLayoutConstraint.activate([
+      row.topAnchor.constraint(equalTo: cell.topAnchor, constant: 4),
+      row.bottomAnchor.constraint(equalTo: cell.bottomAnchor, constant: -4),
+      row.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 2),
+      row.trailingAnchor.constraint(equalTo: cell.trailingAnchor, constant: -4)
+    ])
+    return cell
+  }
+
+  // MARK: 导入、删除
+
+  private func confirmDelete() {
+    guard pendingDelete == nil, let plugin = selected, !plugin.builtin, let window = view.window else { return }
+    pendingDelete = plugin
+    updateControls()
+    let alert = NSAlert()
+    alert.messageText = "删除插件「\(plugin.name)」？"
+    alert.informativeText = plugin.overrides ? "删除后回到内置的同名方案。" : "正在用它的话，会换回自然码。"
+    alert.addButton(withTitle: "删除").hasDestructiveAction = true
+    alert.addButton(withTitle: "取消").keyEquivalent = "\u{1b}"
+    alert.beginSheetModal(for: window) { [weak self] response in
+      guard let self else { return }
+      self.pendingDelete = nil
+      if response == .alertFirstButtonReturn {
+        self.store.delete(plugin)
+        self.selectedKey = nil
+      }
+      self.scheduleRefresh()
+    }
   }
 
   private func choose() {
@@ -248,23 +408,5 @@ struct NovaPluginsTab: View {
     NSApp.activate(ignoringOtherApps: true)
     guard panel.runModal() == .OK else { return }
     for url in panel.urls { store.importPlugin(url) }
-  }
-}
-
-/// 插件页底部的状态行：可选中、可换行，每次更新都直接改 stringValue。
-private struct StatusLabel: NSViewRepresentable {
-  let text: String
-  let isError: Bool
-
-  func makeNSView(context: Context) -> NSTextField {
-    let field = NSTextField(wrappingLabelWithString: text)
-    field.isSelectable = true
-    field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-    return field
-  }
-
-  func updateNSView(_ field: NSTextField, context: Context) {
-    if field.stringValue != text { field.stringValue = text }
-    field.textColor = isError ? .systemRed : .secondaryLabelColor
   }
 }

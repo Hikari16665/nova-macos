@@ -20,8 +20,8 @@
 //  换名不影响已经映射的旧文件。
 //
 
-import Foundation
-import SwiftUI
+import AppKit
+import Combine
 
 extension NovaAux {
   /// 设置里可选的辅助码：开着的辅助码插件（内置和导入的），外加正在用的。
@@ -242,74 +242,145 @@ final class NovaAuxBuilder: ObservableObject {
   }
 }
 
-struct NovaAuxSection: View {
-  @ObservedObject private var builder = NovaAuxBuilder.shared
-  @ObservedObject private var store = NovaPluginStore.shared
-  @State private var selection = NovaAux.scheme
+// MARK: - 设置「输入方式」页里的辅助码一栏
 
-  var body: some View {
-    VStack(alignment: .leading, spacing: 10) {
-      Text("辅助码").font(.headline)
-      Text("音节后打两个大写字母筛字，全拼也能用（niRE、ni`re 都是「你」）。换了以后要在本机重新编译一次词库，约 20 秒。")
-        .foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
-      Picker("", selection: $selection) {
-        ForEach(NovaAux.schemes, id: \.id) { Text($0.name).tag($0.id) }
-      }
-      .pickerStyle(.menu)
-      .labelsHidden()
-      .fixedSize()
-      .disabled(builder.running)
-      .onChange(of: selection) { value in
-        if value != NovaAux.scheme { builder.switchTo(value) }
-      }
-      .onReceive(builder.$target) { selection = $0 }
+// 选辅助码、看编译进度。NovaAuxBuilder 编译时每 0.1 秒更新一次进度：这时只改进度条和各阶段的图标，
+// 进度框出现、收起时才让页面重新定高。
+final class NovaAuxSectionView: NSStackView {
+  var onResize: (() -> Void)?
+  private let builder = NovaAuxBuilder.shared
+  private let popup = NSPopUpButton(frame: .zero, pullsDown: false)
+  private let progress = NovaRoundedBox()
+  private let bar = NSProgressIndicator()
+  private var stages = [(icon: NSImageView, spinner: NSProgressIndicator, name: NSTextField)]()
+  private let status = NovaUI.wrapping("", width: NovaUI.contentWidth - 20, font: NovaUI.captionFont)
+  private let done = NovaUI.label("", font: NovaUI.captionFont, color: .secondaryLabelColor)
+  private var subscriptions = Set<AnyCancellable>()
+  private var observers = [NSObjectProtocol]()
+  private var scheduled = false
+  private var shownIDs = [String]()
+  private var stageSymbols = [String]()
 
-      if builder.running || builder.error != nil {
-        NovaAuxProgress(builder: builder)
-      } else if let done = builder.done {
-        Text(done).font(.caption).foregroundColor(.secondary).transition(.opacity)
+  init() {
+    super.init(frame: .zero)
+    orientation = .vertical
+    alignment = .leading
+    spacing = 10
+    addArrangedSubview(NovaUI.headline("辅助码"))
+    addArrangedSubview(NovaUI.wrapping("音节后打两个大写字母筛字，全拼也能用（niRE、ni`re 都是「你」）。换了以后要在本机重新编译一次词库，约 20 秒。",
+                                       width: NovaUI.contentWidth))
+    popup.onAction { [weak self] _ in self?.chose() }
+    addArrangedSubview(popup)
+    buildProgress()
+    addFullWidth(progress)
+    done.isHidden = true
+    addArrangedSubview(done)
+    reload()
+    update()
+    // @Published 在改值之前发通知：等这一轮改完（下一轮主线程）再读，几个值一起改时也只更新一次。
+    builder.objectWillChange.sink { [weak self] _ in self?.scheduleUpdate() }.store(in: &subscriptions)
+    for name in [NovaPluginStore.didChange, NovaOptions.changed, NovaAux.changed] {
+      observers.append(NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+        self?.reload()
+      })
+    }
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) { fatalError() }
+
+  private func buildProgress() {
+    bar.style = .bar
+    bar.isIndeterminate = false
+    bar.minValue = 0
+    bar.maxValue = 1
+    let names = NovaAuxBuilder.stages.map { name -> NSView in
+      let icon = NovaUI.symbol("circle", color: .secondaryLabelColor, size: 11)
+      let spinner = NSProgressIndicator()
+      spinner.style = .spinning
+      spinner.controlSize = .mini
+      spinner.isDisplayedWhenStopped = false
+      spinner.isHidden = true
+      let label = NovaUI.label(name, font: NovaUI.captionFont, color: .secondaryLabelColor)
+      stages.append((icon, spinner, label))
+      stageSymbols.append("circle")
+      return NovaUI.hstack([icon, spinner, label], spacing: 4, alignment: .centerY)
+    }
+    let inner = NovaUI.vstack([], spacing: 8)
+    inner.addFullWidth(bar)
+    inner.addFullWidth(NovaUI.hstack(names + [NovaUI.spacer()], spacing: 14, alignment: .centerY))
+    inner.addArrangedSubview(status)
+    inner.translatesAutoresizingMaskIntoConstraints = false
+    progress.addSubview(inner)
+    NSLayoutConstraint.activate([
+      inner.topAnchor.constraint(equalTo: progress.topAnchor, constant: 10),
+      inner.leadingAnchor.constraint(equalTo: progress.leadingAnchor, constant: 10),
+      inner.trailingAnchor.constraint(equalTo: progress.trailingAnchor, constant: -10),
+      inner.bottomAnchor.constraint(equalTo: progress.bottomAnchor, constant: -10)
+    ])
+  }
+
+  private func chose() {
+    guard let id = popup.selectedItem?.representedObject as? String else { return }
+    if id != NovaAux.scheme { builder.switchTo(id) }
+  }
+
+  /// 可选的辅助码变了（插件导入、删除、开关）：重建菜单。
+  func reload() {
+    let schemes = NovaAux.schemes
+    if schemes.map(\.id) != shownIDs {
+      shownIDs = schemes.map(\.id)
+      popup.removeAllItems()
+      for scheme in schemes {
+        popup.addItem(withTitle: scheme.name)
+        popup.lastItem?.representedObject = scheme.id
       }
     }
-    .animation(.easeOut(duration: 0.3), value: builder.running)
-    .animation(.easeOut(duration: 0.3), value: builder.done)
+    update()
   }
-}
 
-private struct NovaAuxProgress: View {
-  @ObservedObject var builder: NovaAuxBuilder
+  private func scheduleUpdate() {
+    guard !scheduled else { return }
+    scheduled = true
+    DispatchQueue.main.async {
+      self.scheduled = false
+      self.update()
+    }
+  }
 
-  var body: some View {
-    VStack(alignment: .leading, spacing: 8) {
-      ProgressView(value: builder.fraction)
-      HStack(spacing: 14) {
-        ForEach(Array(NovaAuxBuilder.stages.enumerated()), id: \.offset) { i, name in
-          HStack(spacing: 4) {
-            icon(i)
-            Text(name).foregroundColor(i == builder.stage && builder.running ? .primary : .secondary)
-          }
-          .font(.caption)
+  private func update() {
+    if let index = shownIDs.firstIndex(of: builder.target), popup.indexOfSelectedItem != index { popup.selectItem(at: index) }
+    popup.isEnabled = !builder.running
+    let showProgress = builder.running || builder.error != nil
+    let doneText = showProgress ? nil : builder.done
+    if showProgress {
+      bar.doubleValue = builder.fraction
+      for (i, stage) in stages.enumerated() {
+        let current = i == builder.stage && builder.running
+        stage.name.textColor = current ? .labelColor : .secondaryLabelColor
+        stage.spinner.isHidden = !current
+        if current { stage.spinner.startAnimation(nil) } else { stage.spinner.stopAnimation(nil) }
+        stage.icon.isHidden = current
+        let (symbol, color): (String, NSColor) =
+          builder.error != nil && i == builder.stage ? ("xmark.circle.fill", .systemRed)
+          : i < builder.stage ? ("checkmark.circle.fill", .systemGreen) : ("circle", .secondaryLabelColor)
+        if stageSymbols[i] != symbol {
+          stageSymbols[i] = symbol
+          stage.icon.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
+            .withSymbolConfiguration(.init(pointSize: 11, weight: .regular))
         }
+        stage.icon.contentTintColor = color
       }
-      if let error = builder.error {
-        Text(error).foregroundColor(.red).font(.caption).fixedSize(horizontal: false, vertical: true)
-      } else {
-        Text(String(format: "已用 %.0f 秒，期间照常打字不受影响。", builder.elapsed))
-          .font(.caption).foregroundColor(.secondary)
-      }
+      let text = builder.error ?? String(format: "已用 %.0f 秒，期间照常打字不受影响。", builder.elapsed)
+      if status.stringValue != text { status.stringValue = text }
+      status.textColor = builder.error == nil ? .secondaryLabelColor : .systemRed
     }
-    .padding(10)
-    .background(RoundedRectangle(cornerRadius: 8).fill(Color.secondary.opacity(0.08)))
-  }
-
-  @ViewBuilder private func icon(_ i: Int) -> some View {
-    if builder.error != nil && i == builder.stage {
-      Image(systemName: "xmark.circle.fill").foregroundColor(.red)
-    } else if i < builder.stage {
-      Image(systemName: "checkmark.circle.fill").foregroundColor(.green)
-    } else if i == builder.stage && builder.running {
-      ProgressView().controlSize(.mini)
-    } else {
-      Image(systemName: "circle").foregroundColor(.secondary)
+    if let doneText, done.stringValue != doneText { done.stringValue = doneText }
+    // 只有进度框、「已换成…」出现或收起时，页面才重新定高。
+    if progress.isHidden == showProgress || done.isHidden != (doneText == nil) {
+      progress.isHidden = !showProgress
+      done.isHidden = doneText == nil
+      onResize?()
     }
   }
 }

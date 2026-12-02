@@ -2,7 +2,7 @@
 //  NovaSettings.swift
 //  Squirrel
 //
-//  Nova 的设置面板：输入方式、开关、使用说明、高级（设置文件夹、重新加载）。Rime 的方案选单不再露出来（Nova 只有一个方案），
+//  Nova 的设置面板（AppKit）：输入方式、选项、使用说明、高级（设置文件夹、重新加载）、关于。Rime 的方案选单不再露出来（Nova 只有一个方案），
 //  原来放在选单里的开关都在这里改。
 //
 //  面板里的选择记在 UserDefaults，是唯一的来源：每个会话建好时、面板里改了之后，都按它设 Rime 的选项
@@ -11,7 +11,6 @@
 //
 
 import AppKit
-import SwiftUI
 
 enum NovaOptions {
   static let changed = Notification.Name("NovaOptionsChanged")
@@ -161,59 +160,82 @@ enum NovaOptions {
   }
 }
 
+// 设置窗口：系统设置样式，顶上工具栏七个页签（NSTabViewController 的 toolbar 样式），全部显示，不收进「»」。
+// 每一页只建一次（窗口第一次打开时全部建好），切页只是换显示的视图，不读文件、不重排别的页。
+// 窗口高度跟着当前页的内容走（NovaSettingsPane.refit 设 preferredContentSize，系统带动画改窗口，顶边不动），
+// 最高到屏幕可用高度，超出的在页内滚动。
 final class NovaSettingsWindow: NSObject, NSWindowDelegate {
+  enum Tab: Int, CaseIterable { case layout, options, appearance, plugins, help, advanced, about }
+
   static let shared = NovaSettingsWindow()
-  private var window: NSWindow?
+  private(set) var window: NSWindow?
+  private var tabs: NovaSettingsTabs?
+  private var layoutPane: NovaLayoutPane?
 
-  func show(tab: NovaSettingsView.Tab = .layout) {
-    if window == nil {
-      let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 560, height: 520),
-                            styleMask: [.titled, .closable, .miniaturizable], backing: .buffered, defer: false)
-      window.title = "Nova 设置"
-      window.isReleasedWhenClosed = false
-      window.delegate = self
-      window.level = .floating
-      self.window = window
-    }
-    let host = NSHostingView(rootView: NovaSettingsView(tab: tab))
-    // 窗口大小由 fit(pageHeight:) 管，不让 SwiftUI 按内容去改窗口的最小/最大尺寸。
-    host.sizingOptions = []
-    window?.contentView = host
-    window?.center()
+  private static let items: [(tab: Tab, title: String, symbol: String)] = [
+    (.layout, "输入方式", "keyboard"), (.options, "选项", "switch.2"), (.appearance, "外观", "paintpalette"),
+    (.plugins, "插件", "puzzlepiece.extension"), (.help, "使用说明", "questionmark.circle"),
+    (.advanced, "高级", "gearshape.2"), (.about, "关于", "info.circle")]
+
+  func show(tab: Tab = .layout) {
+    let window = prepare(tab: tab)
     NSApp.activate(ignoringOtherApps: true)
-    window?.makeKeyAndOrderFront(nil)
+    window.makeKeyAndOrderFront(nil)
   }
 
-  /// 按当前页的内容高度调整窗口：顶边不动，最高到屏幕可用高度（再留点边），超出的在页内滚动。
-  /// 切页时 SwiftUI 排版要走好几轮，每轮都报一次高度（文字换行前后会变）。
-  /// 只记最后一次，等这一轮事件处理完再改窗口，一次切页只改一次。
-  private var pendingHeight: CGFloat?
-
-  func fit(pageHeight: CGFloat) {
-    guard window != nil, pageHeight > 0 else { return }
-    let scheduled = pendingHeight != nil
-    pendingHeight = pageHeight
-    if !scheduled { DispatchQueue.main.async { self.applyPendingHeight() } }
-  }
-
-  private func applyPendingHeight() {
-    guard let window, let pageHeight = pendingHeight else { return }
-    pendingHeight = nil
-    let screen = (window.screen ?? NSScreen.main)?.visibleFrame.height ?? 800
-    let height = min(max(NovaSettingsView.headerHeight + ceil(pageHeight), 260), min(760, screen - 60))
-    let target = window.frameRect(forContentRect: NSRect(x: 0, y: 0, width: 600, height: height))
-    guard abs(target.height - window.frame.height) >= 1 else { return }
-    var frame = window.frame
-    frame.origin.y += frame.height - target.height
-    frame.size = target.size
-    // 不用 setFrame(_:display:animate: true)：它在主线程上同步跑完整段动画，动画期间界面卡住，
-    // 而且每一帧都要让 SwiftUI 重新排版。改用 animator：动画交给系统合成，主线程不等。
-    guard window.isVisible else { window.setFrame(frame, display: true); return }
-    NSAnimationContext.runAnimationGroup { context in
-      context.duration = 0.15
-      context.allowsImplicitAnimation = true
-      window.animator().setFrame(frame, display: true)
+  /// 建好窗口、切到 tab，不显示。--settings-preview 也用它。
+  @discardableResult
+  func prepare(tab: Tab) -> NSWindow {
+    let window = window ?? makeWindow()
+    let opening = !window.isVisible
+    if opening {
+      // 插件文件夹可能在别处改过：每次打开窗口重新扫一遍，切页时不扫。
+      NovaPluginStore.shared.reload()
+      // 第一次用（还没选过打法）时「输入方式」页顶上是欢迎语。每次打开窗口时定，选了以后这次不收起来。
+      layoutPane?.showWelcome(!NovaOptions.layoutChosen)
+      tabs?.willOpen()
     }
+    select(tab)
+    if opening {
+      // 窗口没显示时改高度不带动画、也不会马上生效：先按要打开的那一页定好大小再居中，不然高的页会从屏幕底下伸出去。
+      if let size = tabs?.selectedSize { window.setContentSize(size) }
+      window.center()
+    }
+    return window
+  }
+
+  func select(_ tab: Tab) {
+    tabs?.selectedTabViewItemIndex = tab.rawValue
+    // 选的就是当前页时 NSTabView 不发 didSelect：这里再对一次哪一页露出来。
+    tabs?.showSelectedPane()
+  }
+
+  var selectedTab: Tab { Tab(rawValue: tabs?.selectedTabViewItemIndex ?? 0) ?? .layout }
+
+  private func makeWindow() -> NSWindow {
+    let tabs = NovaSettingsTabs()
+    tabs.tabStyle = .toolbar
+    // 不淡入淡出：切页立即换好，只有窗口高度带系统的动画。
+    tabs.transitionOptions = [.allowUserInteraction]
+    tabs.canPropagateSelectedChildViewControllerTitle = false
+    let layoutPane = NovaLayoutPane(title: "输入方式")
+    let panes: [Tab: NovaSettingsPane] = [
+      .layout: layoutPane, .options: NovaOptionsPane(title: "选项"), .appearance: NovaAppearancePane(title: "外观"),
+      .plugins: NovaPluginsPane(title: "插件"), .help: NovaHelpPane(title: "使用说明"),
+      .advanced: NovaAdvancedPane(title: "高级"), .about: NovaAboutPane(title: "关于")]
+    for item in Self.items { tabs.add(panes[item.tab]!, label: item.title, symbol: item.symbol) }
+    let window = NSWindow(contentViewController: tabs)
+    window.styleMask = [.titled, .closable, .miniaturizable]
+    window.toolbarStyle = .preference
+    window.title = "Nova 设置"
+    window.isReleasedWhenClosed = false
+    window.delegate = self
+    window.level = .floating
+    tabs.installPanes()
+    self.tabs = tabs
+    self.layoutPane = layoutPane
+    self.window = window
+    return window
   }
 
   // 第一次打开时没选就关掉，不算选过：以前这里会把默认的自然码记成「已选」，
@@ -222,320 +244,226 @@ final class NovaSettingsWindow: NSObject, NSWindowDelegate {
   func windowWillClose(_ notification: Notification) {}
 }
 
-struct NovaSettingsView: View {
-  enum Tab: Hashable { case layout, options, appearance, plugins, help, advanced, about }
-  @State var tab: Tab
-
-  private static let titles: [(Tab, String)] = [
-    (.layout, "输入方式"), (.options, "选项"), (.appearance, "外观"), (.plugins, "插件"),
-    (.help, "使用说明"), (.advanced, "高级"), (.about, "关于")]
-
-  /// 顶部页签栏（含分隔线）的高度，窗口按「页签栏 + 当前页内容」定高。
-  static let headerHeight: CGFloat = 49
-  /// 「插件」页的列表自己滚动，这一页用固定高度。
-  static let pluginsHeight: CGFloat = 500
-
-  // 不用 TabView：macOS 26 起它把页签画进工具栏，页签一多就收进右上角的「»」菜单，
-  // 用户看不到有哪些页。改成固定在顶部的分段控件，七个页签始终全部显示。
-  // 窗口高度跟着当前页的内容走（NovaSettingsWindow.fit），太长时页内滚动；
-  // 页签栏不在滚动区里，切页时位置不变。以前窗口固定 600×560，内容比窗口高时会把页签栏顶上去。
-  var body: some View {
-    VStack(spacing: 0) {
-      Picker("", selection: $tab) {
-        ForEach(Self.titles, id: \.0) { item in Text(item.1).tag(item.0) }
-      }
-      .pickerStyle(.segmented)
-      .labelsHidden()
-      .fixedSize()
-      .frame(maxWidth: .infinity)
-      .frame(height: Self.headerHeight - 1)
-      Divider()
-      if tab == .plugins {
-        page.padding(16).frame(height: Self.pluginsHeight, alignment: .top)
-      } else {
-        ScrollView {
-          page.padding(16)
-            .frame(maxWidth: .infinity, alignment: .topLeading)
-            .background(GeometryReader { Color.clear.preference(key: PageHeightKey.self, value: $0.size.height) })
-        }
-      }
-    }
-    .frame(width: 600)
-    .frame(maxHeight: .infinity, alignment: .top)
-    .onPreferenceChange(PageHeightKey.self) { height in
-      if tab != .plugins { NovaSettingsWindow.shared.fit(pageHeight: height) }
-    }
-    .onChange(of: tab) { if $0 == .plugins { NovaSettingsWindow.shared.fit(pageHeight: Self.pluginsHeight) } }
-    .onAppear { if tab == .plugins { NovaSettingsWindow.shared.fit(pageHeight: Self.pluginsHeight) } }
-  }
-
-  @ViewBuilder private var page: some View {
-    switch tab {
-    case .layout: LayoutTab(tab: $tab)
-    case .options: OptionsTab()
-    case .appearance: NovaAppearanceTab()
-    case .plugins: NovaPluginsTab()
-    case .help: HelpTab()
-    case .advanced: AdvancedTab()
-    case .about: AboutTab()
-    }
-  }
-}
-
-private struct PageHeightKey: PreferenceKey {
-  static var defaultValue: CGFloat = 0
-  static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
-}
+// MARK: - 输入方式
 
 // 输入方式：打法（开着的双拼插件和全拼）、辅助码（开着的辅助码插件），更多方案在「插件」页打开。
-// 两个列表跟着插件的导入、删除、开关刷新（NovaPluginStore 是 ObservableObject）。
-private struct LayoutTab: View {
-  @Binding var tab: NovaSettingsView.Tab
-  @ObservedObject private var store = NovaPluginStore.shared
-  @State private var layout = NovaOptions.layout
-  private let firstRun = !NovaOptions.layoutChosen
+// 两个列表跟着插件的导入、删除、开关和 NovaOptions.changed 刷新。
+private final class NovaLayoutPane: NovaSettingsPane {
+  private let welcome = NovaUI.vstack([
+    NovaUI.label("欢迎使用 Nova", font: NovaUI.titleFont),
+    NovaUI.wrapping("先选你习惯的打法。以后随时可以在菜单栏的 Nova 菜单 → 设置里改。", width: NovaUI.contentWidth)
+  ], spacing: 6)
+  private let radios = NovaUI.vstack([], spacing: 6)
+  private var radioHeight: NSLayoutConstraint?
+  private var shown = [(id: String, button: NSButton)]()
+  private let aux = NovaAuxSectionView()
+  private var observers = [NSObjectProtocol]()
 
-  var body: some View {
-    VStack(alignment: .leading, spacing: 12) {
-      if firstRun {
-        Text("欢迎使用 Nova").font(.title2).bold()
-        Text("先选你习惯的打法。以后随时可以在菜单栏的 Nova 菜单 → 设置里改。")
-          .foregroundColor(.secondary)
-      }
-      Text("打法").font(.headline)
-      ScrollView {
-        Picker("", selection: $layout) {
-          ForEach(NovaOptions.layouts, id: \.id) { item in
-            HStack {
-              Text(item.name)
-              if !item.hint.isEmpty { Text(item.hint).foregroundColor(.secondary) }
-            }.tag(item.id)
-          }
+  override func build() {
+    welcome.isHidden = true
+    stack.addArrangedSubview(welcome)
+    stack.addArrangedSubview(NovaUI.headline("打法"))
+    let list = NovaUI.scrolling(radios)
+    stack.addFullWidth(list)
+    radioHeight = list.heightAnchor.constraint(equalToConstant: 100)
+    radioHeight?.isActive = true
+    stack.addArrangedSubview(NovaUI.wrapping(
+      "试一下：选好后打「你好世界」。双拼和全拼学到的词互通，切换不会丢。键位记不住时，菜单栏的 Nova 菜单里有「双拼键位图」。",
+      width: NovaUI.contentWidth))
+    stack.addFullWidth(NovaUI.separator())
+    stack.addFullWidth(aux)
+    stack.addFullWidth(NovaUI.separator())
+    stack.addArrangedSubview(NovaUI.hstack([
+      NovaUI.button("管理插件…") { _ in NovaSettingsWindow.shared.select(.plugins) },
+      NovaUI.label("更多方案在「插件」页打开", color: .secondaryLabelColor)
+    ]))
+    aux.onResize = { [weak self] in self?.refit() }
+    reloadLayouts()
+    for name in [NovaOptions.changed, NovaPluginStore.didChange] {
+      observers.append(NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+        self?.reloadLayouts()
+      })
+    }
+  }
+
+  override func willOpen() {
+    reloadLayouts()
+    aux.reload()
+    super.willOpen()
+  }
+
+  func showWelcome(_ show: Bool) {
+    guard welcome.isHidden == show else { return }
+    welcome.isHidden = !show
+    refit()
+  }
+
+  // 按行数定高，全部列出来；打开的方案特别多（超过 300 点高，约 13 个）时才在列表里滚动。
+  // 以前窗口定高，列表最高 200，十个方案就要滚动才看得到最后一个。
+  private func updateRadioHeight() {
+    radios.layoutSubtreeIfNeeded()
+    radioHeight?.constant = min(ceil(radios.fittingSize.height) + 2, 300)
+  }
+
+  private func reloadLayouts() {
+    let layouts = NovaOptions.layouts
+    let current = NovaOptions.layout
+    if layouts.map(\.id) != shown.map(\.id) {
+      radios.arrangedSubviews.forEach { $0.removeFromSuperview() }
+      shown = layouts.map { item in
+        let button = NSButton(radioButtonWithTitle: item.name, target: nil, action: nil)
+        let title = NSMutableAttributedString(string: item.name, attributes: [.foregroundColor: NSColor.labelColor, .font: NovaUI.bodyFont])
+        if !item.hint.isEmpty {
+          title.append(NSAttributedString(string: "  " + item.hint,
+                                          attributes: [.foregroundColor: NSColor.secondaryLabelColor, .font: NovaUI.bodyFont]))
         }
-        .pickerStyle(.radioGroup)
-        .labelsHidden()
-        .frame(maxWidth: .infinity, alignment: .leading)
-      }
-      // 方案少时按行数定高，多了再滚动。
-      .frame(height: min(CGFloat(NovaOptions.layouts.count) * 22 + 4, firstRun ? 150 : 200))
-      .onChange(of: layout) { NovaOptions.layout = $0 }
-      .onReceive(NotificationCenter.default.publisher(for: NovaOptions.changed)) { _ in layout = NovaOptions.layout }
-      Text("试一下：选好后打「你好世界」。双拼和全拼学到的词互通，切换不会丢。键位记不住时，菜单栏的 Nova 菜单里有「双拼键位图」。")
-        .foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
-      Divider()
-      NovaAuxSection()
-      Divider()
-      HStack {
-        Button("管理插件…") { tab = .plugins }
-        Text("更多方案在「插件」页打开").foregroundColor(.secondary)
-      }
-      Spacer()
-    }
-    .frame(maxWidth: .infinity, alignment: .leading)
-    .padding(8)
-  }
-
-}
-
-// 双拼键位图窗口（issue #31）：从菜单栏 Nova 菜单的「双拼键位图」打开，浮在最前，换方案时跟着变。
-// 不放在设置里：设置是改选项的地方，键位图是打字时对照着看的。
-final class NovaKeymapWindow: NSObject {
-  static let shared = NovaKeymapWindow()
-  private var panel: NSPanel?
-
-  /// 当前打法的键位图；全拼或找不到插件时为 nil。
-  static var current: (name: String, map: NovaKeymap)? {
-    let layout = NovaOptions.layout
-    guard layout != NovaOptions.quanpin.id,
-          let plugin = NovaPluginStore.shared.plugin(layout, type: "shuangpin"),
-          let map = NovaKeymap.load(plugin.url) else { return nil }
-    let name = NovaOptions.layouts.first { $0.id == layout }?.name ?? layout
-    return (name, map)
-  }
-
-  func show() {
-    if panel == nil {
-      let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 600, height: 200),
-                          styleMask: [.titled, .closable, .utilityWindow], backing: .buffered, defer: false)
-      panel.title = "双拼键位图"
-      panel.isReleasedWhenClosed = false
-      panel.level = .floating
-      panel.hidesOnDeactivate = false
-      let host = NSHostingView(rootView: NovaKeymapPanelView())
-      panel.contentView = host
-      panel.setContentSize(host.fittingSize)
-      panel.center()
-      self.panel = panel
-    }
-    NSApp.activate(ignoringOtherApps: true)
-    panel?.makeKeyAndOrderFront(nil)
-  }
-}
-
-private struct NovaKeymapPanelView: View {
-  @State private var current = NovaKeymapWindow.current
-
-  var body: some View {
-    VStack(alignment: .leading, spacing: 10) {
-      if let current {
-        Text(current.name).font(.headline)
-        NovaKeymapView(map: current.map)
-        Text("键名旁的蓝字是这个键上的声母（和键名相同的不写），下面是韵母。")
-          .font(.system(size: 11)).foregroundColor(.secondary)
-      } else {
-        Text("现在用的是全拼，没有键位图。").foregroundColor(.secondary)
-      }
-    }
-    .padding(16)
-    .fixedSize()
-    .onReceive(NotificationCenter.default.publisher(for: NovaOptions.changed)) { _ in current = NovaKeymapWindow.current }
-  }
-}
-
-// 双拼键位图（issue #31）：键名旁边是这个键上的声母（只画和键名不同的，如 v 上的 zh），下面是韵母。
-// 零声母音节的写法单独列一行。; 键只在方案用到它时画。
-private struct NovaKeymapView: View {
-  let map: NovaKeymap
-  private static let rows = ["qwertyuiop", "asdfghjkl;", "zxcvbnm"]
-
-  var body: some View {
-    VStack(alignment: .leading, spacing: 3) {
-      ForEach(Array(Self.rows.enumerated()), id: \.offset) { index, row in
-        HStack(spacing: 3) {
-          ForEach(row.map(String.init).filter { $0 != ";" || map.semicolon }, id: \.self) { key($0) }
+        button.attributedTitle = title
+        let id = item.id
+        button.onAction { [weak self] _ in
+          if id != NovaOptions.layout { NovaOptions.layout = id }
+          self?.updateRadios()
         }
-        .padding(.leading, CGFloat(index) * 14)
+        radios.addArrangedSubview(button)
+        return (id, button)
       }
-      if !map.zero.isEmpty {
-        Text("零声母：" + map.zero.map { "\($0.syllable) \($0.keys.joined(separator: "/"))" }.joined(separator: " · "))
-          .font(.system(size: 11)).foregroundColor(.secondary)
-          .fixedSize(horizontal: false, vertical: true)
-          .padding(.top, 2)
-      }
+      updateRadioHeight()
+      refit()
     }
+    for item in shown { item.button.state = item.id == current ? .on : .off }
   }
 
-  private func key(_ key: String) -> some View {
-    VStack(alignment: .leading, spacing: 0) {
-      HStack(alignment: .firstTextBaseline, spacing: 3) {
-        Text(key.uppercased()).font(.system(size: 11, weight: .semibold))
-        Text((map.initials[key] ?? []).joined(separator: " "))
-          .font(.system(size: 10.5, weight: .semibold)).foregroundColor(.accentColor)
-      }
-      Text((map.finals[key] ?? []).joined(separator: " "))
-        .font(.system(size: 9.5)).lineSpacing(-2).lineLimit(2).minimumScaleFactor(0.8)
-        .fixedSize(horizontal: false, vertical: true)
-      Spacer(minLength: 0)
-    }
-    .padding(.horizontal, 4).padding(.vertical, 3)
-    .frame(width: 50, height: 42, alignment: .topLeading)
-    .background(RoundedRectangle(cornerRadius: 5).fill(Color(NSColor.controlBackgroundColor)))
-    .overlay(RoundedRectangle(cornerRadius: 5).stroke(Color.secondary.opacity(0.35), lineWidth: 0.5))
+  private func updateRadios() {
+    let current = NovaOptions.layout
+    for item in shown { item.button.state = item.id == current ? .on : .off }
   }
 }
 
-private struct OptionsTab: View {
-  @State private var values = Dictionary(uniqueKeysWithValues: NovaOptions.toggles.map { ($0.id, NovaOptions.toggle($0.id)) })
+// MARK: - 选项
 
-  var body: some View {
-      VStack(alignment: .leading, spacing: 12) {
-        ForEach(NovaOptions.toggles.indices, id: \.self) { index in
-          if NovaOptions.isFuzzy(NovaOptions.toggles[index].id)
-            && (index == 0 || !NovaOptions.isFuzzy(NovaOptions.toggles[index - 1].id)) {
-            Text("模糊音（全拼）").font(.headline).padding(.top, 4)
-          }
-          Toggle(NovaOptions.toggles[index].name, isOn: Binding(
-            get: { values[NovaOptions.toggles[index].id] ?? false },
-            set: {
-              values[NovaOptions.toggles[index].id] = $0
-              NovaOptions.setToggle(NovaOptions.toggles[index].id, $0)
-            }))
-        }
-        Divider()
-        NovaHotkeySection()
-        Divider()
-        Text("中英切换：单按 Shift。").foregroundColor(.secondary)
-        Divider()
-        NovaFrontendSection()
-        Spacer()
+private final class NovaOptionsPane: NovaSettingsPane {
+  private var boxes = [(id: String, button: NSButton)]()
+  private let hotkeys = NovaHotkeySectionView()
+  private let frontend = NovaFrontendSection()
+  private var observer: NSObjectProtocol?
+
+  override func build() {
+    var previousFuzzy = false
+    for toggle in NovaOptions.toggles {
+      let fuzzy = NovaOptions.isFuzzy(toggle.id)
+      if fuzzy && !previousFuzzy, let last = stack.arrangedSubviews.last {
+        stack.setCustomSpacing(16, after: last)
+        stack.addArrangedSubview(NovaUI.headline("模糊音（全拼）"))
       }
-      .frame(maxWidth: .infinity, alignment: .leading)
-      .padding(8)
+      previousFuzzy = fuzzy
+      let id = toggle.id
+      let box = NovaUI.checkbox(toggle.name) { NovaOptions.setToggle(id, $0) }
+      stack.addArrangedSubview(box)
+      boxes.append((id, box))
+    }
+    stack.addFullWidth(NovaUI.separator())
+    stack.addFullWidth(hotkeys)
+    stack.addFullWidth(NovaUI.separator())
+    stack.addArrangedSubview(NovaUI.label("中英切换：单按 Shift。", color: .secondaryLabelColor))
+    stack.addFullWidth(NovaUI.separator())
+    stack.addFullWidth(frontend)
+    hotkeys.onResize = { [weak self] in self?.refit() }
+    refresh()
+    observer = NotificationCenter.default.addObserver(forName: NovaOptions.changed, object: nil, queue: .main) { [weak self] _ in
+      self?.refresh()
+    }
+  }
+
+  override func willOpen() {
+    hotkeys.clearWarning()
+    refresh()
+    super.willOpen()
+  }
+
+  private func refresh() {
+    for box in boxes { box.button.state = NovaOptions.toggle(box.id) ? .on : .off }
+    hotkeys.refresh()
+    frontend.refresh()
   }
 }
 
 // 候选里的光标移动：每个动作一个下拉菜单。两个动作不能用同一组键，被占着的选项变灰，
 // 选了也不生效并提示。
-private struct NovaHotkeySection: View {
-  @State private var chosen = Dictionary(uniqueKeysWithValues: NovaOptions.hotkeyActions.map { ($0.id, NovaOptions.hotkey($0.id)) })
-  @State private var warning = ""
+private final class NovaHotkeySectionView: NSStackView {
+  var onResize: (() -> Void)?
+  private var popups = [(action: NovaOptions.HotkeyAction, popup: NSPopUpButton)]()
+  private let warning = NovaUI.wrapping("", width: NovaUI.contentWidth, color: .systemOrange)
 
-  var body: some View {
-    VStack(alignment: .leading, spacing: 8) {
-      Text("候选里的光标移动").font(.headline)
-      ForEach(NovaOptions.hotkeyActions, id: \.id) { action in
-        HStack {
-          Text(action.name).frame(width: 190, alignment: .leading)
-          NovaPopUp(items: action.presets.map { preset in
-            (preset.id, preset.name,
-             !NovaOptions.hotkeyActions.contains { $0.id != action.id && chosen[$0.id] == preset.id })
-          }, selection: chosen[action.id] ?? action.fallback) { preset in
-            if let other = NovaOptions.setHotkey(action.id, preset) {
-              warning = "「\(NovaOptions.hotkeyName(action.id, preset))」已经用于「\(other)」，先给那一项换一组键。"
-            } else {
-              warning = ""
-            }
-            chosen[action.id] = NovaOptions.hotkey(action.id)
-          }
-          .frame(width: 220)
+  init() {
+    super.init(frame: .zero)
+    orientation = .vertical
+    alignment = .leading
+    spacing = 8
+    addArrangedSubview(NovaUI.headline("候选里的光标移动"))
+    for action in NovaOptions.hotkeyActions {
+      // 定宽下拉菜单（NSPopUpButton），几行对得齐。
+      let popup = NSPopUpButton(frame: .zero, pullsDown: false)
+      popup.autoenablesItems = false
+      popup.onAction { [weak self] control in
+        guard let id = (control as? NSPopUpButton)?.selectedItem?.representedObject as? String else { return }
+        self?.choose(action, id)
+      }
+      addArrangedSubview(NovaUI.hstack([NovaUI.fixedWidth(NovaUI.label(action.name), 190), NovaUI.fixedWidth(popup, 220)],
+                                       alignment: .centerY))
+      popups.append((action, popup))
+    }
+    warning.isHidden = true
+    addArrangedSubview(warning)
+    addArrangedSubview(NovaUI.wrapping("光标停在拼音中间时，删字母、补字母都会按新拼音重新出字。", width: NovaUI.contentWidth))
+    refresh()
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) { fatalError() }
+
+  private func choose(_ action: NovaOptions.HotkeyAction, _ preset: String) {
+    let text: String
+    if let other = NovaOptions.setHotkey(action.id, preset) {
+      text = "「\(NovaOptions.hotkeyName(action.id, preset))」已经用于「\(other)」，先给那一项换一组键。"
+    } else {
+      text = ""
+    }
+    // 不管成没成，都按存着的值重排所有菜单（被拒时把这个菜单退回原来的选项）。
+    refresh()
+    if warning.stringValue != text || warning.isHidden != text.isEmpty {
+      warning.stringValue = text
+      warning.isHidden = text.isEmpty
+      onResize?()
+    }
+  }
+
+  func clearWarning() {
+    warning.stringValue = ""
+    warning.isHidden = true
+  }
+
+  func refresh() {
+    let chosen = Dictionary(uniqueKeysWithValues: NovaOptions.hotkeyActions.map { ($0.id, NovaOptions.hotkey($0.id)) })
+    for (action, popup) in popups {
+      let selection = chosen[action.id] ?? action.fallback
+      if popup.numberOfItems != action.presets.count {
+        popup.removeAllItems()
+        for preset in action.presets {
+          popup.addItem(withTitle: preset.name)
+          popup.lastItem?.representedObject = preset.id
         }
       }
-      if !warning.isEmpty { Text(warning).foregroundColor(.orange) }
-      Text("光标停在拼音中间时，删字母、补字母都会按新拼音重新出字。")
-        .foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
+      for (index, preset) in action.presets.enumerated() {
+        let taken = NovaOptions.hotkeyActions.contains { $0.id != action.id && chosen[$0.id] == preset.id }
+        popup.item(at: index)?.isEnabled = !taken || preset.id == selection
+      }
+      if let index = action.presets.firstIndex(where: { $0.id == selection }) { popup.selectItem(at: index) }
     }
   }
 }
 
-// 定宽下拉菜单。SwiftUI 的 Picker 按最长的选项定宽，几行对不齐，所以用 NSPopUpButton。
-// items 是 (id, 显示名, 可选)，被别的动作占着的项变灰。
-private struct NovaPopUp: NSViewRepresentable {
-  let items: [(id: String, name: String, enabled: Bool)]
-  let selection: String
-  let onChange: (String) -> Void
+// MARK: - 使用说明
 
-  func makeNSView(context: Context) -> NSPopUpButton {
-    let button = NSPopUpButton(frame: .zero, pullsDown: false)
-    button.autoenablesItems = false
-    button.target = context.coordinator
-    button.action = #selector(Coordinator.changed(_:))
-    return button
-  }
-
-  func updateNSView(_ button: NSPopUpButton, context: Context) {
-    context.coordinator.parent = self
-    button.removeAllItems()
-    for item in items {
-      button.addItem(withTitle: item.name)
-      button.lastItem?.representedObject = item.id
-      button.lastItem?.isEnabled = item.enabled || item.id == selection
-    }
-    if let index = items.firstIndex(where: { $0.id == selection }) { button.selectItem(at: index) }
-  }
-
-  func makeCoordinator() -> Coordinator { Coordinator(self) }
-
-  final class Coordinator: NSObject {
-    var parent: NovaPopUp
-    init(_ parent: NovaPopUp) { self.parent = parent }
-    @objc func changed(_ button: NSPopUpButton) {
-      guard let id = button.selectedItem?.representedObject as? String else { return }
-      parent.onChange(id)
-    }
-  }
-}
-
-private struct HelpTab: View {
+private final class NovaHelpPane: NovaSettingsPane {
   private let sections: [(String, [(String, String)])] = [
     ("打字", [
       ("整句", "连着打，空格整句上屏。输入框里是首选整句，面板里是原始字母。"),
@@ -583,82 +511,96 @@ private struct HelpTab: View {
     ])
   ]
 
-  var body: some View {
-      VStack(alignment: .leading, spacing: 16) {
-        // 使用引导：一步步带着打一遍（NovaGuideLauncher.swift）。
-        HStack {
-          Button("使用引导…") { NovaGuideLauncher.open() }
-          Text("跟着例子亲手打一遍：整句、改错、辅助码、符号。").foregroundColor(.secondary)
-        }
-        ForEach(sections, id: \.0) { section in
-          VStack(alignment: .leading, spacing: 6) {
-            Text(section.0).font(.headline)
-            ForEach(section.1, id: \.0) { row in
-              HStack(alignment: .top, spacing: 12) {
-                Text(row.0).frame(width: 110, alignment: .leading).foregroundColor(.secondary)
-                Text(row.1).fixedSize(horizontal: false, vertical: true)
-              }
-            }
-          }
-        }
+  override func build() {
+    stack.spacing = 16
+    // 使用引导：一步步带着打一遍（NovaGuideLauncher.swift）。
+    stack.addArrangedSubview(NovaUI.hstack([
+      NovaUI.button("使用引导…") { _ in NovaGuideLauncher.open() },
+      NovaUI.label("跟着例子亲手打一遍：整句、改错、辅助码、符号。", color: .secondaryLabelColor)
+    ]))
+    let nameWidth: CGFloat = 110, gap: CGFloat = 12
+    for section in sections {
+      let rows = section.1.map { row in
+        NovaUI.hstack([NovaUI.fixedWidth(NovaUI.label(row.0, color: .secondaryLabelColor), nameWidth),
+                       NovaUI.wrapping(row.1, width: NovaUI.contentWidth - nameWidth - gap, color: .labelColor)], spacing: gap)
       }
-      .frame(maxWidth: .infinity, alignment: .leading)
-      .padding(8)
+      stack.addArrangedSubview(NovaUI.vstack([NovaUI.headline(section.0)] + rows, spacing: 6))
+    }
   }
 }
 
-private struct AdvancedTab: View {
-  @State private var exporting = false
-  @State private var exportMessage = ""
+// MARK: - 高级
 
-  var body: some View {
-    VStack(alignment: .leading, spacing: 16) {
-      GroupBox("自定义") {
-        VStack(alignment: .leading, spacing: 8) {
-          Text("设置文件夹里的 nova.custom.yaml 可以覆盖方案的任何设置，nova_phrases.txt 是自定义短语。改完点「重新加载设置」。")
-            .fixedSize(horizontal: false, vertical: true).foregroundColor(.secondary)
-          HStack {
-            Button("打开设置文件夹") { NSWorkspace.shared.open(SquirrelApp.userDir) }
-            Button("重新加载设置") { NSApp.squirrelAppDelegate.deploy() }
-            Button("打开日志") { NSWorkspace.shared.open(SquirrelApp.logDir) }
-          }
-        }.frame(maxWidth: .infinity, alignment: .leading).padding(4)
-      }
-      GroupBox("反馈问题") {
-        VStack(alignment: .leading, spacing: 8) {
-          Text("把最近 7 天的日志和系统信息（版本、显示器、各项设置）打成一个 zip 放到桌面。日志里出现的词、家目录路径和机器名会被抹掉；用户词库和打过的字不导出。发之前可以先解压看一遍。")
-            .fixedSize(horizontal: false, vertical: true).foregroundColor(.secondary)
-          HStack {
-            Button("导出日志") { exportLogs() }.disabled(exporting)
-          }
-          if !exportMessage.isEmpty {
-            Text(exportMessage).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
-          }
-        }.frame(maxWidth: .infinity, alignment: .leading).padding(4)
-      }
-      Spacer()
+private final class NovaAdvancedPane: NovaSettingsPane {
+  private let exportMessage = NovaUI.wrapping("", width: NovaUI.contentWidth - 32, color: .labelColor, selectable: true)
+
+  override func build() {
+    stack.spacing = 16
+    let textWidth = NovaUI.contentWidth - 32
+    stack.addFullWidth(group("自定义", [
+      NovaUI.wrapping("设置文件夹里的 nova.custom.yaml 可以覆盖方案的任何设置，nova_phrases.txt 是自定义短语。改完点「重新加载设置」。",
+                      width: textWidth),
+      NovaUI.hstack([
+        NovaUI.button("打开设置文件夹") { _ in NSWorkspace.shared.open(SquirrelApp.userDir) },
+        NovaUI.button("重新加载设置") { _ in NSApp.squirrelAppDelegate.deploy() },
+        NovaUI.button("打开日志") { _ in NSWorkspace.shared.open(SquirrelApp.logDir) }
+      ])
+    ]))
+    let export = NovaUI.button("导出日志") { [weak self] _ in self?.exportLogs() }
+    exportMessage.isHidden = true
+    stack.addFullWidth(group("反馈问题", [
+      NovaUI.wrapping("把最近 7 天的日志和系统信息（版本、显示器、各项设置）打成一个 zip 放到桌面。日志里出现的词、家目录路径和机器名会被抹掉；用户词库和打过的字不导出。发之前可以先解压看一遍。",
+                      width: textWidth),
+      export,
+      exportMessage
+    ]))
+  }
+
+  override func willOpen() {
+    exportMessage.stringValue = ""
+    exportMessage.isHidden = true
+    super.willOpen()
+  }
+
+  private func group(_ title: String, _ views: [NSView]) -> NSBox {
+    let box = NSBox()
+    box.title = title
+    box.titlePosition = .atTop
+    let inner = NovaUI.vstack(views, spacing: 8)
+    inner.translatesAutoresizingMaskIntoConstraints = false
+    box.contentView?.addSubview(inner)
+    if let content = box.contentView {
+      NSLayoutConstraint.activate([
+        inner.topAnchor.constraint(equalTo: content.topAnchor, constant: 8),
+        inner.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 8),
+        inner.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -8),
+        inner.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -8)
+      ])
     }
-    .padding(8)
+    return box
   }
 
   // 日志一般只有几百 KB，直接在主线程做（要读 NSScreen），按钮按下到出结果不到一秒。
   private func exportLogs() {
-    exporting = true
-    defer { exporting = false }
+    let text: String
     do {
       let result = try NovaLogExport.export()
       NSWorkspace.shared.activateFileViewerSelecting([result.zip])
-      exportMessage = "已导出到桌面：\(result.zip.lastPathComponent)。提 GitHub issue 时把它拖进去作附件。"
+      text = "已导出到桌面：\(result.zip.lastPathComponent)。提 GitHub issue 时把它拖进去作附件。"
     } catch {
-      exportMessage = error.localizedDescription
+      text = error.localizedDescription
     }
+    exportMessage.stringValue = text
+    exportMessage.isHidden = text.isEmpty
+    refit()
   }
 }
 
+// MARK: - 关于
+
 // 关于（issue #32）：版本、链接、QQ 群、许可、致谢。Nova 自己不联网，也不检查更新：这里只有链接，
 // 点了由浏览器打开；查新版本用 nova-update 脚本。
-private struct AboutTab: View {
-  private let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "?"
+private final class NovaAboutPane: NovaSettingsPane {
   private static let qq = "1130358110"
   private let links: [(name: String, url: String, note: String)] = [
     ("nova-macos", "https://github.com/nova-ime/nova-macos", "macOS 版：源码、下载、提问题"),
@@ -676,63 +618,54 @@ private struct AboutTab: View {
     ("魔然", "https://github.com/rimeinn/rime-moran", "default.yaml 的底子"),
     ("雾凇拼音", "https://github.com/iDvel/rime-ice", "搜狗双拼键位、英文词库（GPL-3.0）")
   ]
-  @State private var copied = false
 
-  var body: some View {
-      VStack(alignment: .leading, spacing: 14) {
-        HStack(alignment: .center, spacing: 12) {
-          Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 48, height: 48)
-          VStack(alignment: .leading, spacing: 2) {
-            Text("Nova 输入法").font(.title2).bold()
-            Text("版本 \(version)").foregroundColor(.secondary).textSelection(.enabled)
-          }
-        }
-        VStack(alignment: .leading, spacing: 4) {
-          Text("更新").font(.headline)
-          Text("Nova 不联网，也不会自己检查更新。想看有没有新版本，运行 nova-update 脚本，或者打开下载页。")
-            .fixedSize(horizontal: false, vertical: true)
-          HStack(spacing: 16) {
-            Link("nova-update", destination: URL(string: "https://github.com/nova-ime/nova-update")!)
-            Link("下载页（Releases）", destination: URL(string: "https://github.com/nova-ime/nova-macos/releases/latest")!)
-          }
-        }
-        VStack(alignment: .leading, spacing: 4) {
-          Text("链接").font(.headline)
-          ForEach(links, id: \.name) { row($0) }
-        }
-        VStack(alignment: .leading, spacing: 4) {
-          Text("交流").font(.headline)
-          HStack(spacing: 8) {
-            Text("QQ 群").frame(width: 230, alignment: .leading)
-            Text(Self.qq).textSelection(.enabled)
-            Button(copied ? "已复制" : "复制") {
-              NSPasteboard.general.clearContents()
-              NSPasteboard.general.setString(Self.qq, forType: .string)
-              copied = true
-            }
-          }
-        }
-        VStack(alignment: .leading, spacing: 4) {
-          Text("许可").font(.headline)
-          HStack(spacing: 4) {
-            Text("Nova 以 GPL-3.0 发布，")
-            Link("许可全文", destination: URL(string: "https://github.com/nova-ime/nova-macos/blob/master/LICENSE.txt")!)
-          }
-        }
-        VStack(alignment: .leading, spacing: 4) {
-          Text("致谢").font(.headline)
-          ForEach(credits, id: \.name) { row($0) }
-        }
-      }
-      .frame(maxWidth: .infinity, alignment: .leading)
-      .padding(8)
+  private var copyButton: NSButton?
+
+  override func willOpen() {
+    copyButton?.title = "复制"
+    super.willOpen()
   }
 
-  private func row(_ item: (name: String, url: String, note: String)) -> some View {
-    HStack(alignment: .firstTextBaseline, spacing: 8) {
-      Link(item.name, destination: URL(string: item.url)!)
-        .frame(width: 230, alignment: .leading).lineLimit(1)
-      Text(item.note).foregroundColor(.secondary)
+  override func build() {
+    stack.spacing = 14
+    let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "?"
+    let icon = NSImageView(image: NSApp.applicationIconImage)
+    icon.imageScaling = .scaleProportionallyUpOrDown
+    icon.translatesAutoresizingMaskIntoConstraints = false
+    NSLayoutConstraint.activate([icon.widthAnchor.constraint(equalToConstant: 48), icon.heightAnchor.constraint(equalToConstant: 48)])
+    stack.addArrangedSubview(NovaUI.hstack([
+      icon,
+      NovaUI.vstack([NovaUI.label("Nova 输入法", font: NovaUI.titleFont),
+                     NovaUI.label("版本 \(version)", color: .secondaryLabelColor, selectable: true)], spacing: 2)
+    ], spacing: 12, alignment: .centerY))
+    stack.addArrangedSubview(section("更新", [
+      NovaUI.wrapping("Nova 不联网，也不会自己检查更新。想看有没有新版本，运行 nova-update 脚本，或者打开下载页。",
+                      width: NovaUI.contentWidth, color: .labelColor),
+      NovaUI.hstack([NovaUI.link("nova-update", "https://github.com/nova-ime/nova-update"),
+                     NovaUI.link("下载页（Releases）", "https://github.com/nova-ime/nova-macos/releases/latest")], spacing: 16)
+    ]))
+    stack.addArrangedSubview(section("链接", links.map(row)))
+    let copy = NovaUI.button("复制") { button in
+      NSPasteboard.general.clearContents()
+      NSPasteboard.general.setString(Self.qq, forType: .string)
+      button.title = "已复制"
     }
+    copyButton = copy
+    stack.addArrangedSubview(section("交流", [
+      NovaUI.hstack([NovaUI.fixedWidth(NovaUI.label("QQ 群"), 230), NovaUI.label(Self.qq, selectable: true), copy])
+    ]))
+    stack.addArrangedSubview(section("许可", [
+      NovaUI.hstack([NovaUI.label("Nova 以 GPL-3.0 发布，"),
+                     NovaUI.link("许可全文", "https://github.com/nova-ime/nova-macos/blob/master/LICENSE.txt")], spacing: 4)
+    ]))
+    stack.addArrangedSubview(section("致谢", credits.map(row)))
+  }
+
+  private func section(_ title: String, _ views: [NSView]) -> NSStackView {
+    NovaUI.vstack([NovaUI.headline(title)] + views, spacing: 4)
+  }
+
+  private func row(_ item: (name: String, url: String, note: String)) -> NSView {
+    NovaUI.hstack([NovaUI.fixedWidth(NovaUI.link(item.name, item.url), 230), NovaUI.label(item.note, color: .secondaryLabelColor)])
   }
 }
