@@ -93,9 +93,19 @@ enum NovaThemes {
 
   static func list() -> [Entry] {
     let builtIn = Set(scan(sharedDir.path, nil).map(\.id))
-    return scan(sharedDir.path, userDir.path).map {
+    var entries = scan(sharedDir.path, userDir.path).map {
       Entry(id: $0.id, name: $0.name, path: $0.path, dark: $0.dark, user: $0.user, overridesBuiltIn: $0.user && builtIn.contains($0.id))
     }
+    var seen = Set(entries.map(\.id))
+    let store = NovaPluginStore.shared
+    for plugin in store.usable("theme") where store.isEnabled(plugin) && !seen.contains(plugin.id) {
+      let path = plugin.url.appendingPathComponent("theme.yaml").path
+      guard let theme = NovaTheme.load(path: path) else { continue }
+      let name = theme.name.isEmpty ? plugin.name : theme.name
+      entries.append(Entry(id: plugin.id, name: name, path: path, dark: theme.dark, user: false, overridesBuiltIn: false))
+      seen.insert(plugin.id)
+    }
+    return entries
   }
 
   private static func scan(_ shared: String, _ user: String?) -> [(id: String, name: String, path: String, dark: Bool, user: Bool)] {

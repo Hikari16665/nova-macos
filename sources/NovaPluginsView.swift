@@ -66,7 +66,12 @@ final class NovaPluginStore: ObservableObject {
     Self.switches.set(plugin.id, on)
     objectWillChange.send()
     NotificationCenter.default.post(name: Self.didChange, object: nil)
-    if plugin.type == "dict" { NotificationCenter.default.post(name: NovaOptions.changed, object: nil) }
+    if ["dict", "hook", "keymap", "phrase"].contains(plugin.type) {
+      NotificationCenter.default.post(name: NovaOptions.changed, object: nil)
+    }
+    if plugin.type == "theme" {
+      NovaThemes.reload()
+    }
     return true
   }
 
@@ -75,6 +80,7 @@ final class NovaPluginStore: ObservableObject {
     reload()
     NotificationCenter.default.post(name: Self.didChange, object: nil)
     NotificationCenter.default.post(name: NovaOptions.changed, object: nil)
+    NovaThemes.reload()
   }
 
   func importPlugin(_ url: URL) {
@@ -259,14 +265,20 @@ final class NovaPluginsPane: NovaSettingsPane, NSTableViewDataSource, NSTableVie
   private func refresh() {
     let plugins = store.plugins
     var rows = [Row]()
+    let knownTypes: Set<String> = ["shuangpin", "table", "aux", "dict", "theme", "keymap", "phrase", "hook"]
+    let alwaysShow: Set<String> = ["双拼方案", "形码方案", "辅助码", "词库"]
     let groups: [(String, [NovaPlugin])] = [
       ("双拼方案", plugins.filter { $0.type == "shuangpin" }),
       ("形码方案", plugins.filter { $0.type == "table" }),
       ("辅助码", plugins.filter { $0.type == "aux" }),
       ("词库", plugins.filter { $0.type == "dict" }),
-      ("其他", plugins.filter { !["shuangpin", "table", "aux", "dict"].contains($0.type) })
+      ("主题", plugins.filter { $0.type == "theme" }),
+      ("键位映射", plugins.filter { $0.type == "keymap" }),
+      ("短语", plugins.filter { $0.type == "phrase" }),
+      ("Lua 钩子", plugins.filter { $0.type == "hook" }),
+      ("其他", plugins.filter { !knownTypes.contains($0.type) })
     ]
-    for (title, items) in groups where !items.isEmpty || title != "其他" {
+    for (title, items) in groups where !items.isEmpty || alwaysShow.contains(title) {
       rows.append(.header(title))
       rows += items.map { .plugin($0) }
     }

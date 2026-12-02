@@ -16,6 +16,7 @@ enum NovaOptions {
   static let changed = Notification.Name("NovaOptionsChanged")
   private static let layoutKey = "NovaLayout"
   private static let chosenKey = "NovaLayoutChosen"
+  private static let overviewModeKey = "NovaOverviewMode"
 
   // 输入方式：双拼方案都是插件（NovaPluginStore，内置的和导入的），只列开着的和正在用的（「插件」页里开关）。
   // 全拼是 Nova 自己的，总列出来，排在自然码、小鹤、微软、搜狗后面。
@@ -81,6 +82,23 @@ enum NovaOptions {
   }
 
   static var layoutChosen: Bool { UserDefaults.standard.bool(forKey: chosenKey) }
+
+  static let overviewModes: [(id: String, name: String)] = [
+    ("auto", "自动（默认）"),
+    ("focus_only", "仅焦点词"),
+    ("off", "关闭")
+  ]
+
+  static var overviewMode: String {
+    get {
+      let saved = UserDefaults.standard.string(forKey: overviewModeKey) ?? ""
+      return overviewModes.contains { $0.id == saved } ? saved : "auto"
+    }
+    set {
+      UserDefaults.standard.set(newValue, forKey: overviewModeKey)
+      NotificationCenter.default.post(name: changed, object: nil)
+    }
+  }
 
   // 没设过时默认开的开关。其余没设过就是关。
   private static let defaultOn: Set<String> = ["english"]
@@ -166,9 +184,12 @@ enum NovaOptions {
     let dir = (tablePlugin ?? spPlugin).map { $0.url.path + "/" } ?? ""
     let layoutType = tablePlugin != nil ? "table" : ""
     let dictDirs = store.usable("dict").filter { store.isEnabled($0) }.map { $0.url.path + "/" }.joined(separator: "\n")
+    let hookDirs = store.usable("hook").filter { store.isEnabled($0) }.map { $0.url.path + "/" }.joined(separator: "\n")
     return [("nova_layout", current), ("nova_layout_type", layoutType),
             ("nova_layout_dir", current == "zrm" || current == quanpin.id ? "" : dir),
             ("nova_dicts", dictDirs),
+            ("nova_hooks", hookDirs),
+            ("nova_overview_mode", overviewMode),
             ("nova_plugins_gen", String(NovaPluginStore.generation))]
   }
 }
@@ -355,16 +376,30 @@ private final class NovaLayoutPane: NovaSettingsPane {
 
 private final class NovaOptionsPane: NovaSettingsPane {
   private var boxes = [(id: String, button: NSButton)]()
+  private let overviewPopup = NSPopUpButton(frame: .zero, pullsDown: false)
   private let hotkeys = NovaHotkeySectionView()
   private let frontend = NovaFrontendSection()
   private var observer: NSObjectProtocol?
 
   override func build() {
+    overviewPopup.onAction { control in
+      if let id = (control as? NSPopUpButton)?.selectedItem?.representedObject as? String,
+         id != NovaOptions.overviewMode {
+        NovaOptions.overviewMode = id
+      }
+    }
+    for mode in NovaOptions.overviewModes {
+      overviewPopup.addItem(withTitle: mode.name)
+      overviewPopup.lastItem?.representedObject = mode.id
+    }
+
     var previousFuzzy = false
     for toggle in NovaOptions.toggles {
       let fuzzy = NovaOptions.isFuzzy(toggle.id)
       if fuzzy && !previousFuzzy, let last = stack.arrangedSubviews.last {
-        stack.setCustomSpacing(16, after: last)
+        stack.addArrangedSubview(NovaUI.hstack([NovaUI.fixedWidth(NovaUI.label("自动展开备选"), 190),
+                                                NovaUI.fixedWidth(overviewPopup, 220)], alignment: .centerY))
+        stack.setCustomSpacing(16, after: stack.arrangedSubviews.last!)
         stack.addArrangedSubview(NovaUI.headline("模糊音（全拼）"))
       }
       previousFuzzy = fuzzy
@@ -394,6 +429,10 @@ private final class NovaOptionsPane: NovaSettingsPane {
 
   private func refresh() {
     for box in boxes { box.button.state = NovaOptions.toggle(box.id) ? .on : .off }
+    let mode = NovaOptions.overviewMode
+    if let index = NovaOptions.overviewModes.firstIndex(where: { $0.id == mode }) {
+      overviewPopup.selectItem(at: index)
+    }
     hotkeys.refresh()
     frontend.refresh()
   }
