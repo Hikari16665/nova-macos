@@ -60,6 +60,7 @@ final class SquirrelInputController: IMKInputController {
       currentApp = app
       resetLMContext()
       updateAppOptions()
+      updateInlineMode()
     }
 
     switch event.type {
@@ -257,6 +258,16 @@ final class SquirrelInputController: IMKInputController {
       rimeAPI.set_property(session, name, value)
     }
     updateInlineCandidate()
+  }
+
+  // 嵌入显示：style/inline_preedit，或应用设了 inline（app_options，如 Chrome、邮件）；no_inline 关掉。
+  // 换方案和换应用时都要重算：应用的 inline 是换应用时才设进会话的。
+  private func updateInlineMode() {
+    guard session != 0, let panel = NSApp.squirrelAppDelegate.panel else { return }
+    inlinePreedit = (panel.inlinePreedit && !rimeAPI.get_option(session, "no_inline")) || rimeAPI.get_option(session, "inline")
+    updateInlineCandidate()
+    // if not inline, embed soft cursor in preedit string
+    rimeAPI.set_option(session, "soft_cursor", !inlinePreedit)
   }
 
   // 内嵌候选：面板里设过就按面板（NovaOptions.inlineCandidate），没设过按 style/inline_candidate。
@@ -563,13 +574,7 @@ private extension SquirrelInputController {
       if let schema_id = status.schema_id, schemaId == "" || schemaId != String(cString: schema_id) {
         schemaId = String(cString: schema_id)
         NSApp.squirrelAppDelegate.loadSettings(for: schemaId)
-        // inline preedit
-        if let panel = NSApp.squirrelAppDelegate.panel {
-          inlinePreedit = (panel.inlinePreedit && !rimeAPI.get_option(session, "no_inline")) || rimeAPI.get_option(session, "inline")
-          updateInlineCandidate()
-          // if not inline, embed soft cursor in preedit string
-          rimeAPI.set_option(session, "soft_cursor", !inlinePreedit)
-        }
+        updateInlineMode()
       }
       _ = rimeAPI.free_status(&status)
     }
