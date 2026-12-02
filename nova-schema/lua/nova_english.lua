@@ -87,9 +87,11 @@ local function load_words()
 end
 
 -- 用户打的字母。全拼和别家双拼在引擎里已经换成了自然码，原样的字母在 nova_qp_raw。
+-- 自然码平时没有 nova_qp_raw；打开双拼简拼（sp_abbrev）时也经过 nova_quanpin，有就用它（末尾的 l 在引擎里是 lV）。
 local function typed(ctx)
-    if ctx:get_option("zrm") then return ctx.input end
-    return ctx:get_property("nova_qp_raw") or ""
+    local raw = ctx:get_property("nova_qp_raw") or ""
+    if ctx:get_option("zrm") and raw == "" then return ctx.input end
+    return raw
 end
 
 -- 树里有没有用户选过的块（标记首字符 1）。

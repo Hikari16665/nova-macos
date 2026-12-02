@@ -44,6 +44,8 @@ enum NovaOptions {
     ("ascii_punct", "中文状态下用英文标点"),
     ("english", "中英混输：打英文单词出英文（github、readme）"),
     ("quanpin_partial", "全拼补全：没打完也出候选"),
+    ("sp_abbrev", "双拼简拼：只打一个声母也出字（l 出「了」，句末的 l 也算）"),
+    ("last_alts", "始终列出最后一个词的备选：数字键直接选，不用先移过去"),
     ("fuzzy_zcs", "模糊音：平翘舌（zh/z、ch/c、sh/s）"),
     ("fuzzy_nasal", "模糊音：前后鼻音（an/ang、en/eng、in/ing、ian/iang、uan/uang）"),
     ("fuzzy_nl", "模糊音：n/l"),
@@ -186,7 +188,7 @@ final class NovaSettingsWindow: NSObject, NSWindowDelegate {
 }
 
 struct NovaSettingsView: View {
-  enum Tab: Hashable { case layout, options, appearance, plugins, help, advanced }
+  enum Tab: Hashable { case layout, options, appearance, plugins, help, advanced, about }
   @State var tab: Tab
 
   var body: some View {
@@ -197,6 +199,7 @@ struct NovaSettingsView: View {
       NovaPluginsTab().tabItem { Text("插件") }.tag(Tab.plugins)
       HelpTab().tabItem { Text("使用说明") }.tag(Tab.help)
       AdvancedTab().tabItem { Text("高级") }.tag(Tab.advanced)
+      AboutTab().tabItem { Text("关于") }.tag(Tab.about)
     }
     .padding(16)
     .frame(width: 600, height: 560)
@@ -212,7 +215,7 @@ private struct LayoutTab: View {
   private let firstRun = !NovaOptions.layoutChosen
 
   var body: some View {
-    VStack(alignment: .leading, spacing: 12) {
+    VStack(alignment: .leading, spacing: keymap == nil ? 12 : 9) {
       if firstRun {
         Text("欢迎使用 Nova").font(.title2).bold()
         Text("先选你习惯的打法。以后随时可以在菜单栏的 Nova 菜单 → 设置里改。")
@@ -232,12 +235,13 @@ private struct LayoutTab: View {
         .labelsHidden()
         .frame(maxWidth: .infinity, alignment: .leading)
       }
-      // 方案少时按行数定高，多了再滚动。
-      .frame(height: min(CGFloat(NovaOptions.layouts.count) * 22 + 4, firstRun ? 150 : 200))
+      // 方案少时按行数定高，多了再滚动。下面有键位图时矮一些。
+      .frame(height: min(CGFloat(NovaOptions.layouts.count) * 22 + 4, keymap == nil ? (firstRun ? 150 : 200) : (firstRun ? 88 : 132)))
       .onChange(of: layout) { NovaOptions.layout = $0 }
       .onReceive(NotificationCenter.default.publisher(for: NovaOptions.changed)) { _ in layout = NovaOptions.layout }
       Text("试一下：选好后打「你好世界」。双拼和全拼学到的词互通，切换不会丢。")
         .foregroundColor(.secondary)
+      if let keymap { NovaKeymapView(map: keymap) }
       Divider()
       NovaAuxSection()
       Divider()
@@ -249,6 +253,54 @@ private struct LayoutTab: View {
     }
     .frame(maxWidth: .infinity, alignment: .leading)
     .padding(8)
+  }
+
+  // 选中的双拼方案的键位图，从插件的 keys.tsv 推出来（NovaKeymap）。全拼没有。
+  private var keymap: NovaKeymap? {
+    guard layout != NovaOptions.quanpin.id, let plugin = store.plugin(layout, type: "shuangpin") else { return nil }
+    return NovaKeymap.load(plugin.url)
+  }
+}
+
+// 双拼键位图（issue #31）：键名旁边是这个键上的声母（只画和键名不同的，如 v 上的 zh），下面是韵母。
+// 零声母音节的写法单独列一行。; 键只在方案用到它时画。
+private struct NovaKeymapView: View {
+  let map: NovaKeymap
+  private static let rows = ["qwertyuiop", "asdfghjkl;", "zxcvbnm"]
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 3) {
+      ForEach(Array(Self.rows.enumerated()), id: \.offset) { index, row in
+        HStack(spacing: 3) {
+          ForEach(row.map(String.init).filter { $0 != ";" || map.semicolon }, id: \.self) { key($0) }
+        }
+        .padding(.leading, CGFloat(index) * 14)
+      }
+      if !map.zero.isEmpty {
+        Text("零声母：" + map.zero.map { "\($0.syllable) \($0.keys.joined(separator: "/"))" }.joined(separator: " · "))
+          .font(.system(size: 11)).foregroundColor(.secondary)
+          .fixedSize(horizontal: false, vertical: true)
+          .padding(.top, 2)
+      }
+    }
+  }
+
+  private func key(_ key: String) -> some View {
+    VStack(alignment: .leading, spacing: 0) {
+      HStack(alignment: .firstTextBaseline, spacing: 3) {
+        Text(key.uppercased()).font(.system(size: 11, weight: .semibold))
+        Text((map.initials[key] ?? []).joined(separator: " "))
+          .font(.system(size: 10.5, weight: .semibold)).foregroundColor(.accentColor)
+      }
+      Text((map.finals[key] ?? []).joined(separator: " "))
+        .font(.system(size: 9.5)).lineSpacing(-2).lineLimit(2).minimumScaleFactor(0.8)
+        .fixedSize(horizontal: false, vertical: true)
+      Spacer(minLength: 0)
+    }
+    .padding(.horizontal, 4).padding(.vertical, 3)
+    .frame(width: 50, height: 42, alignment: .topLeading)
+    .background(RoundedRectangle(cornerRadius: 5).fill(Color(NSColor.controlBackgroundColor)))
+    .overlay(RoundedRectangle(cornerRadius: 5).stroke(Color.secondary.opacity(0.35), lineWidth: 0.5))
   }
 }
 
@@ -359,13 +411,15 @@ private struct HelpTab: View {
   private let sections: [(String, [(String, String)])] = [
     ("打字", [
       ("整句", "连着打，空格整句上屏。输入框里是首选整句，面板里是原始字母。"),
-      ("没打完的音节", "全拼在设置 → 选项打开「全拼补全」后，可以只打一半：m、muq、zhon 都出候选，空格直接上屏补全结果。双拼仍按完整音节。"),
+      ("没打完的音节", "全拼在设置 → 选项打开「全拼补全」后，可以只打一半：m、muq、zhon 都出候选，空格直接上屏补全结果。"),
+      ("双拼简拼", "双拼在设置 → 选项打开「双拼简拼」后，单打一个声母也出字：l 出「了」，小鹤 iifjl 出「吃饭了」。再打一个键就变回完整音节。"),
       ("模糊音", "全拼支持平翘舌、前后鼻音、n/l、f/h、r/l，在设置 → 选项里可以打开。"),
       ("中英切换", "单按 Shift。以大写字母开头直接打英文。"),
       ("邮箱、网址", "照常打 abc@qq.com、www.x.cn，整段原样上屏。")
     ]),
     ("改错", [
       ("橙色、紫色的词", "紫色是 Nova 替你改过的词，橙色多是打错了键。备选在下面，按数字改；; 等于 1。"),
+      ("最后一个词的备选", "在设置 → 选项打开「始终列出最后一个词的备选」后，正在打的最后一个词下面总有备选，数字键选它；这时橙色、紫色的词不再列备选，按 Tab 移过去改。"),
       ("移到某个词", "←/→ 逐个字母，⌥←/⌥→ 按音节跳，Tab 往后跳一个词，Shift+Tab 往前。焦点词是黄底。这些键可以在「选项」里换。"),
       ("换焦点词", "↓/↑ 换成下一个、上一个备选；-/= 或滚轮翻页。"),
       ("切分错了", "焦点词上按 [ 让出最后一个字给右边，按 ] 把右边第一个字并进来（可在「选项」里换成 , .）。"),
@@ -471,6 +525,90 @@ private struct AdvancedTab: View {
       exportMessage = "已导出到桌面：\(result.zip.lastPathComponent)。提 GitHub issue 时把它拖进去作附件。"
     } catch {
       exportMessage = error.localizedDescription
+    }
+  }
+}
+
+// 关于（issue #32）：版本、链接、QQ 群、许可、致谢。Nova 自己不联网，也不检查更新：这里只有链接，
+// 点了由浏览器打开；查新版本用 nova-update 脚本。
+private struct AboutTab: View {
+  private let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "?"
+  private static let qq = "1130358110"
+  private let links: [(name: String, url: String, note: String)] = [
+    ("nova-macos", "https://github.com/nova-ime/nova-macos", "macOS 版：源码、下载、提问题"),
+    ("nova-windows", "https://github.com/nova-ime/nova-windows", "Windows 版"),
+    ("nova-update", "https://github.com/nova-ime/nova-update", "检查和下载新版本的脚本"),
+    ("nova-model", "https://github.com/nova-ime/nova-model", "GPT-2 模型")
+  ]
+  private let credits: [(name: String, url: String, note: String)] = [
+    ("Rime / librime", "https://github.com/rime/librime", "输入法引擎"),
+    ("鼠须管", "https://github.com/rime/squirrel", "macOS 前端，Nova 从 1.1.2 分叉"),
+    ("万象拼音", "https://github.com/amzxyz/rime-wanxiang", "词库和辅助码（CC-BY-4.0）"),
+    ("uer/gpt2-chinese-cluecorpussmall", "https://huggingface.co/uer/gpt2-chinese-cluecorpussmall", "GPT-2 的初始模型"),
+    ("ggml", "https://github.com/ggml-org/ggml", "在本机运行模型（MIT）"),
+    ("jieba", "https://github.com/fxsjy/jieba", "分词词表（MIT）"),
+    ("魔然", "https://github.com/rimeinn/rime-moran", "default.yaml 的底子"),
+    ("雾凇拼音", "https://github.com/iDvel/rime-ice", "搜狗双拼键位、英文词库（GPL-3.0）")
+  ]
+  @State private var copied = false
+
+  var body: some View {
+    ScrollView {
+      VStack(alignment: .leading, spacing: 14) {
+        HStack(alignment: .center, spacing: 12) {
+          Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 48, height: 48)
+          VStack(alignment: .leading, spacing: 2) {
+            Text("Nova 输入法").font(.title2).bold()
+            Text("版本 \(version)").foregroundColor(.secondary).textSelection(.enabled)
+          }
+        }
+        VStack(alignment: .leading, spacing: 4) {
+          Text("更新").font(.headline)
+          Text("Nova 不联网，也不会自己检查更新。想看有没有新版本，运行 nova-update 脚本，或者打开下载页。")
+            .fixedSize(horizontal: false, vertical: true)
+          HStack(spacing: 16) {
+            Link("nova-update", destination: URL(string: "https://github.com/nova-ime/nova-update")!)
+            Link("下载页（Releases）", destination: URL(string: "https://github.com/nova-ime/nova-macos/releases/latest")!)
+          }
+        }
+        VStack(alignment: .leading, spacing: 4) {
+          Text("链接").font(.headline)
+          ForEach(links, id: \.name) { row($0) }
+        }
+        VStack(alignment: .leading, spacing: 4) {
+          Text("交流").font(.headline)
+          HStack(spacing: 8) {
+            Text("QQ 群").frame(width: 230, alignment: .leading)
+            Text(Self.qq).textSelection(.enabled)
+            Button(copied ? "已复制" : "复制") {
+              NSPasteboard.general.clearContents()
+              NSPasteboard.general.setString(Self.qq, forType: .string)
+              copied = true
+            }
+          }
+        }
+        VStack(alignment: .leading, spacing: 4) {
+          Text("许可").font(.headline)
+          HStack(spacing: 4) {
+            Text("Nova 以 GPL-3.0 发布，")
+            Link("许可全文", destination: URL(string: "https://github.com/nova-ime/nova-macos/blob/master/LICENSE.txt")!)
+          }
+        }
+        VStack(alignment: .leading, spacing: 4) {
+          Text("致谢").font(.headline)
+          ForEach(credits, id: \.name) { row($0) }
+        }
+      }
+      .frame(maxWidth: .infinity, alignment: .leading)
+      .padding(8)
+    }
+  }
+
+  private func row(_ item: (name: String, url: String, note: String)) -> some View {
+    HStack(alignment: .firstTextBaseline, spacing: 8) {
+      Link(item.name, destination: URL(string: item.url)!)
+        .frame(width: 230, alignment: .leading).lineLimit(1)
+      Text(item.note).foregroundColor(.secondary)
     }
   }
 }

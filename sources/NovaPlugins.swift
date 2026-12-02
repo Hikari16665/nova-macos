@@ -75,6 +75,12 @@ struct NovaManifest {
     return .scalar(scalar(t[...]))
   }
 
+  /// 「名:」下一层记成字符串的值（keymap 的 initials: {zh: v}）按 {a: b} 解开；不是映射时返回 nil。
+  static func inlineMap(_ text: String) -> [String: String]? {
+    if case .map(let map)? = flow(text[...]) { return map }
+    return nil
+  }
+
   static func parse(_ text: String) -> (NovaManifest, [String]) {
     var m = NovaManifest()
     var errors = [String]()
@@ -667,5 +673,106 @@ enum NovaPluginMigration {
       }
       defaults.set(true, forKey: switchesKey)
     }
+  }
+}
+
+// MARK: - 键位图
+
+/// 双拼方案的键位图（设置「输入方式」页，issue #31），从 keys.tsv 推出来，内置和导入的插件一样：
+/// - 音节拆成声母和韵母（zh/ch/sh、单个辅音，y、w 也算声母；a、o、e 开头的是零声母）。
+/// - 声母：第一个键。只在键名不是这个声母时画出来（zh 在 v 上，智能ABC 的 zh 在 a 上）。
+/// - 韵母：带声母的音节的第二个键。一个韵母落在几个键上时，只留次数不少于最多那个键一半的键：
+///   小鹤 ju 也能打成 jv，u 只算在 u 键上（二十多次对 4 次）；微软 üe 在 t、v 上一样多，两个都画。ü 写成 ü。
+/// - 零声母音节不拆，单独列出写法（a 是 aa、ang 是 ah），不然 ai 会把韵母 ai 画到 i 键上。
+/// - manifest 里写了 keymap（initials: {zh: v}、finals: {iu: q}）时，声母、韵母照它画，零声母仍从表里推。
+struct NovaKeymap {
+  /// 键（a–z、;）→ 画在这个键上的声母、韵母。
+  var initials = [String: [String]]()
+  var finals = [String: [String]]()
+  /// 零声母音节和它的写法，按音节排序。
+  var zero = [(syllable: String, keys: [String])]()
+  /// 用到 ; 键（第二个键是 ;）。
+  var semicolon = false
+
+  static func split(_ syllable: String) -> (initial: String, final: String) {
+    for two in ["zh", "ch", "sh"] where syllable.hasPrefix(two) { return (two, String(syllable.dropFirst(2))) }
+    guard let first = syllable.first else { return ("", "") }
+    if "aoe".contains(first) { return ("", syllable) }
+    return (String(first), String(syllable.dropFirst()))
+  }
+
+  /// pairs：keys.tsv 的每一行（两个键，音节）。
+  static func derive(_ pairs: [(keys: String, syllable: String)]) -> NovaKeymap {
+    var map = NovaKeymap()
+    var initialCount = [String: [String: Int]](), finalCount = [String: [String: Int]]()
+    var zero = [String: [String]]()
+    for (keys, syllable) in pairs {
+      let k = Array(keys).map(String.init)
+      guard k.count == 2, !syllable.isEmpty else { continue }
+      if k[1] == ";" { map.semicolon = true }
+      let (initial, final) = split(syllable)
+      if initial.isEmpty {
+        zero[syllable, default: []].append(keys)
+        continue
+      }
+      initialCount[initial, default: [:]][k[0], default: 0] += 1
+      finalCount[final, default: [:]][k[1], default: 0] += 1
+    }
+    func dominant(_ counts: [String: Int]) -> [String] {
+      let most = counts.values.max() ?? 0
+      return counts.filter { $0.value * 2 >= most }.map(\.key)
+    }
+    for (initial, counts) in initialCount {
+      for key in dominant(counts) where key != initial { map.initials[key, default: []].append(initial) }
+    }
+    for (final, counts) in finalCount {
+      let shown = final.replacingOccurrences(of: "v", with: "ü")
+      for key in dominant(counts) { map.finals[key, default: []].append(shown) }
+    }
+    map.sortLabels()
+    map.zero = zero.keys.sorted().map { ($0, zero[$0]!.sorted()) }
+    return map
+  }
+
+  /// 短的在前，一样长的按字母。
+  private mutating func sortLabels() {
+    let order: (String, String) -> Bool = { $0.count != $1.count ? $0.count < $1.count : $0 < $1 }
+    for key in initials.keys { initials[key]!.sort(by: order) }
+    for key in finals.keys { finals[key]!.sort(by: order) }
+  }
+
+  /// manifest 的 keymap 盖住推出来的声母、韵母。值是一个键，或几个键用空格、/ 隔开。看不懂的那一项不盖。
+  mutating func apply(manifest keymap: [String: String]) {
+    func parse(_ name: String) -> [String: [String]]? {
+      guard let text = keymap[name], let pairs = NovaManifest.inlineMap(text) else { return nil }
+      var out = [String: [String]]()
+      for (label, value) in pairs {
+        let keys = value.split { $0 == " " || $0 == "/" }.map(String.init)
+        guard !keys.isEmpty, keys.allSatisfy({ $0.count == 1 && "abcdefghijklmnopqrstuvwxyz;".contains($0) }) else { return nil }
+        for key in keys { out[key, default: []].append(label.replacingOccurrences(of: "v", with: "ü")) }
+      }
+      return out
+    }
+    if let i = parse("initials") { initials = i }
+    if let f = parse("finals") { finals = f }
+    if finals.keys.contains(";") { semicolon = true }
+    sortLabels()
+  }
+
+  /// 读插件文件夹里的 keys.tsv（和 manifest 的 keymap）。读不到时返回 nil。
+  static func load(_ dir: URL) -> NovaKeymap? {
+    guard let text = try? String(contentsOf: dir.appendingPathComponent("keys.tsv"), encoding: .utf8) else { return nil }
+    var pairs = [(keys: String, syllable: String)]()
+    for line in text.split(whereSeparator: \.isNewline) {
+      let fields = line.split(separator: "\t", omittingEmptySubsequences: false)
+      if fields.count == 2 { pairs.append((String(fields[0]), String(fields[1]))) }
+    }
+    guard !pairs.isEmpty else { return nil }
+    var map = derive(pairs)
+    if let manifest = try? String(contentsOf: dir.appendingPathComponent("manifest.yaml"), encoding: .utf8),
+       let keymap = NovaManifest.parse(manifest).0.maps["keymap"] {
+      map.apply(manifest: keymap)
+    }
+    return map
   }
 }

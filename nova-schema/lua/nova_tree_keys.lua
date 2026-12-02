@@ -850,7 +850,9 @@ local function func(key, env)
     -- 直接交给 Rime 的 express_editor 会提交 yit；用户要的是 git。
     -- 别家双拼（小鹤、微软、搜狗）也一样换成了自然码：小鹤 will 在引擎里是 widl（nova-macos#9）。
     -- 没有候选时空格也走这里，不然 Rime 把引擎里的输入当原文上屏。
-    if (code == RETURN or code == SPACE) and not ctx:get_option("zrm") and not ctx:get_option("ascii_mode") then
+    -- 自然码打开双拼简拼（sp_abbrev）时也经过 nova_quanpin，单打的声母在引擎里是 lV，同样要上屏打的字母。
+    if (code == RETURN or code == SPACE) and (not ctx:get_option("zrm") or (ctx:get_property("nova_qp_raw") or "") ~= "")
+        and not ctx:get_option("ascii_mode") then
         local seg = ctx.composition:back()
         local raw = ctx:get_property("nova_qp_raw") or ""
         local empty = seg and seg.menu:prepare(1) == 0
