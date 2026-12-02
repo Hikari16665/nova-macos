@@ -104,8 +104,9 @@ def parse_manifest(text):
                 errors.append(f"manifest.yaml 第 {n} 行：{key} 重复")
             try:
                 m[key], parent = (flow(value), None) if value.strip() else (None, key)
-            except ValueError as e:
-                errors.append(f"manifest.yaml 第 {n} 行：{e}")
+            except ValueError:
+                # 和 NovaPlugins.swift、nova-windows 的 NovaPlugins.h 一样：值原样写出（带冒号后的空格）。
+                errors.append(f"manifest.yaml 第 {n} 行：看不懂 {value}")
             continue
         if indent != 2 or parent is None:
             errors.append(f"manifest.yaml 第 {n} 行：缩进只能是 0 或 2 个空格，且要跟在「键:」后面")
@@ -129,8 +130,9 @@ def parse_manifest(text):
             continue
         try:
             m[parent][scalar(key)] = flow(value)
-        except ValueError as e:
-            errors.append(f"manifest.yaml 第 {n} 行：{e}")
+        except ValueError:
+            # 下一层的值只给键位图用，看不懂的原样记成字符串，不算错（和 NovaPlugins.swift 一样）。
+            m[parent][scalar(key)] = scalar(value)
     for key, value in m.items():
         if value is None:
             m[key] = ""
@@ -314,7 +316,7 @@ def check(files, manifest_text, syllables=None, base=None, folder_name=None):
         errors.append(f"要 Nova {m['min_nova']} 以上")
     for name in files:
         if not FILE_RE.match(name):
-            errors.append(f"文件名 {name!r} 不合规（不能有子文件夹）")
+            errors.append(f"文件名 {name} 不合规（不能有子文件夹）")
     check_files(files, m, errors)
     need = NEEDS.get(ptype)
     if need and need not in files:

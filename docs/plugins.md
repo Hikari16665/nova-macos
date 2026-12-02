@@ -19,7 +19,7 @@
 | | 内置插件 | 用户插件 |
 |---|---|---|
 | macOS | `NovaSquirrel.app/Contents/SharedSupport/plugins/<id>/` | `~/Library/NovaSquirrel/plugins/<id>/` |
-| Windows | `<安装目录>\plugins\<id>\` | `%APPDATA%\Nova\plugins\<id>\` |
+| Windows | `<安装目录>\data\plugins\<id>\` | `%APPDATA%\Nova\plugins\<id>\` |
 
 用户插件和内置插件 `id` 相同时，用户插件优先。导入就是把文件夹（或 `.zip`）复制到用户插件目录，并通过校验。
 
@@ -240,7 +240,10 @@ lo 和 luo 在自然码里都是 `lo`，有一个就算覆盖（小鹤、微软�
 **迁移。** 两步，各做一次，各记一个标记。第一步（`NovaPluginsMigrated`）：打法的旧值和插件 id 同名，原样保留；`NovaAux` 的 `zrm`、`flypy`、`moqi` 换成 `aux-zrm`、`aux-flypy`、
 `aux-moqi`。第二步（`NovaPluginsSwitchesMigrated`）：正在用的打法和辅助码记成开，哪怕是默认关的新内置方案。选着的插件被删了或坏了，打法回到自然码，辅助码回到自然码形码。
 
-**Windows 要做的。** 格式不用改，`plugins/` 原样带上即可。还要：
+**Windows（1.0.5.5，nova-windows）。** 内置插件随数据装进 `<安装目录>\data\plugins\`（rime 的共享目录，
+lua 没有 `nova_layout_dir` 时也在这里找）。校验是 `include/NovaPlugins.h`（C++，和这里同一套规则，
+`nova/tests/plugins/run.sh` 拿 45 个插件和 `novaplugin.py` 对拍），zip 用系统自带的 `tar.exe` 解。开关存在
+`HKCU\Software\Nova\NovaPluginsEnabled`（id → DWORD），迁移标记是同名的 DWORD。原来的待办：
 - Lua 同 macOS（`nova_quanpin.lua`、`nova_raw_keys.lua`），前端按选中的插件设 `nova_layout`、`nova_plugins_gen`，
   并把 `zrm`、`quanpin`、`flypy`、`mspy`、`sogou` 开关设对；还在用 `nova_shuangpin.txt` 的地方改读插件。
 - 按 `NovaPlugins.swift` 的规则写一份 C++/C# 校验（或调用 `novaplugin.py`）；辅助码的覆盖率要用 `nova_wx.base` 词条表。
