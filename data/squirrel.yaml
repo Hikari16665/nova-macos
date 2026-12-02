@@ -426,3 +426,7 @@ app_options:
   ru.keepcoder.Telegram:
     # 規避 https://github.com/rime/squirrel/issues/475
     inline: true
+  com.apple.mail:
+    # Nova（nova-macos#13）：邮件的收件人栏收到全角空格占位时只留最后一个键（打 wu 只剩 u），
+    # 同 squirrel#236、#475（Telegram）。改成嵌入显示：应用里显示打的字母（全拼是原始拼音）。
+    inline: true
