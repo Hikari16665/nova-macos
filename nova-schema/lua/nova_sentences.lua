@@ -1533,8 +1533,8 @@ local function func(input, env)
         if code_len and tonumber(input_len) == #context.input then pend_len = tonumber(code_len) end
     end
     local tokens, pending, partial
-    -- 只有拼音段出树。日期（orq）这类由 recognizer 认出的段，字母碰巧也能切成音节。
-    if seg and seg:has_tag("abc") then
+    -- 只有拼音段出树。日期（orq、osj、oxq）这类由 recognizer 认出的段仍带 abc 标签，需排除 date。
+    if seg and seg:has_tag("abc") and not seg:has_tag("date") then
         tokens, pending, partial = syllables(context.input:sub(seg._start + 1, seg._end),
                                             partial_enabled, pend_len)
     end

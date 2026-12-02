@@ -4,7 +4,7 @@ local english = require("nova_english")
 
 local function func(input, seg, env)
     local ctx = env.engine.context
-    if not ctx:get_option("english") or seg.start ~= 0 or seg._end ~= #ctx.input then return end
+    if not ctx:get_option("english") or seg.start ~= 0 or seg._end ~= #ctx.input or seg:has_tag("date") then return end
     local word = english.typed(ctx)
     if english.has(word) then
         local cand = Candidate("english", seg.start, seg._end, word, "")

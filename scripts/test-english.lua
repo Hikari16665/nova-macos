@@ -34,7 +34,7 @@ local function run(raw, expected, fuzzy, tree)
     local code = ""
     for _, u in ipairs(units) do code = code .. u.code end
     context.input = code
-    seg = { _start = 0, _end = #code, has_tag = function() return true end }
+    seg = { _start = 0, _end = #code, has_tag = function(_, tag) return tag == "abc" end }
     context.properties = { nova_qp_raw = raw, nova_tree = tree or "0\n0\n" }
     local original = context.properties.nova_tree
     local candidates = {}
@@ -55,6 +55,29 @@ for raw, text in pairs { woyongpythonxiedaima = "我用python写代码", zhegepr
 run("make", nil, false, "0")
 run("meeting", "meeting", false, "0\n0\n0")
 run("python", nil, false, "1\tuser-chosen")
+-- 日期（#40 osj：recognizer 先处理 j 时 nova_qp_raw 仍是 os，seg 同时带 abc 和 date 标签）和符号表（osx）不被英文抢首位。
+do
+    context.input = "osj"
+    seg = { _start = 0, _end = 3, has_tag = function(_, tag) return tag == "abc" or tag == "date" end }
+    context.properties = { nova_qp_raw = "os", nova_tree = "" }
+    local candidates = {}
+    yield = function(c) candidates[#candidates + 1] = c end
+    english.func(stream({ Candidate("date", 0, 3, "12:34") }), env)
+    assert(candidates[1].text == "12:34", "osj date: " .. candidates[1].text)
+    assert(context.properties.nova_tree == "", "osj date: tree overwritten")
+    n = n + 1
+end
+do
+    context.input = "osx"
+    seg = { _start = 0, _end = 3, has_tag = function(_, tag) return tag == "abc" end }
+    context.properties = { nova_qp_raw = "osx", nova_tree = "" }
+    local candidates = {}
+    yield = function(c) candidates[#candidates + 1] = c end
+    english.func(stream({ Candidate("nova_phrase", 0, 3, "±") }), env)
+    assert(candidates[1].text == "±", "osx symbol: " .. candidates[1].text)
+    assert(context.properties.nova_tree == "", "osx symbol: tree overwritten")
+    n = n + 1
+end
 context.options.english = false
 run("python")
 print("PASS " .. n .. " English routing/tree regression cases")

@@ -147,9 +147,9 @@ local function func(input, seg, env)
     if not seg:has_tag("abc") then return end
     load_phrases(env)
     local symbols = env.symbols[input] or {}
-    -- 中英混输开着时，ok、on、of 这类英文词不出单字母符号表（ok 是 /k 的 ḱ ǩ…），让英文当首选。
-    -- 这些符号仍可以用 /k 打出来。
-    if #input == 2 and env.engine.context:get_option("english") and english.has(input) then symbols = {} end
+    -- 中英混输开着时，ok、on、of、os 这类英文词不出单字母符号表（ok 是 /k 的 ḱ ǩ…），off 不出 /ff（ﬀ），让英文当首选。
+    -- 这些符号仍可以用 /k、/ff 打出来。
+    if (#input == 2 or input == "off") and env.engine.context:get_option("english") and english.has(input) then symbols = {} end
     for _, texts in ipairs({ env.phrases[input] or {}, symbols }) do
         for _, text in ipairs(texts) do
             local cand = Candidate("nova_phrase", seg.start, seg._end, text, "")

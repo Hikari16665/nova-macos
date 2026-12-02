@@ -387,7 +387,7 @@ local function func(input, env)
     local seg = not ctx.composition:empty() and ctx.composition:back() or nil
     local word = typed(ctx)
     if not words or not ctx:get_option("english") or not seg or seg._start ~= 0 or seg._end ~= #ctx.input
-        or not seg:has_tag("abc") or not word:match("^%l%l+$") then
+        or not seg:has_tag("abc") or seg:has_tag("date") or not word:match("^%l%l+$") then
         for cand in input:iter() do yield(cand) end
         return
     end
@@ -403,8 +403,8 @@ local function func(input, env)
         if not first then
             first = cand
             local tree = ctx:get_property("nova_tree") or ""
-            if chosen_in(tree) then
-                -- 用户已经在树里选过字，按中文走，不插英文。
+            if chosen_in(tree) or cand.type == "date" or cand.type == "nova_phrase" then
+                -- 用户已经在树里选过字，或首选是日期/符号/自定义短语，不插英文抢首位。
                 yield(cand)
                 for rest in input:iter() do yield(rest) end
                 return
