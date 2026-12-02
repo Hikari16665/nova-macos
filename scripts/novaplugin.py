@@ -25,9 +25,18 @@ from pathlib import Path
 
 ID_RE = re.compile(r"^[a-z0-9_-]{1,64}$")
 FILE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
-TYPES = ("shuangpin", "aux", "table", "dict", "model")
+TYPES = ("shuangpin", "aux", "table", "dict", "theme", "keymap", "phrase", "hook", "model")
 REQUIRED = ("id", "type", "name", "version", "author", "license", "files")
-NEEDS = {"shuangpin": "keys.tsv", "aux": "aux.tsv", "table": "table.tsv", "dict": "words.tsv"}
+NEEDS = {
+    "shuangpin": "keys.tsv",
+    "aux": "aux.tsv",
+    "table": "table.tsv",
+    "dict": "words.tsv",
+    "theme": "theme.yaml",
+    "keymap": "keys.yaml",
+    "phrase": "phrases.tsv",
+    "hook": "hook.lua",
+}
 # 插件只是数据：带这些扩展名的文件一律拒绝。
 FORBIDDEN = {".lua", ".py", ".pyc", ".sh", ".bash", ".zsh", ".command", ".js", ".mjs", ".rb", ".pl",
              ".so", ".dylib", ".dll", ".exe", ".bat", ".cmd", ".ps1", ".app", ".jar", ".scpt", ".bin"}
@@ -352,14 +361,162 @@ def check_dict(data, syllables, errors, warnings):
         warnings.append(f"有 {unknown_syl} 条含非标准音节，加载时会跳过")
 
 
+def check_theme(data, errors):
+    before = len(errors)
+    lines = read_lines(data, "theme.yaml", errors)
+    if len(errors) > before:
+        return
+    has_content = False
+    has_name = False
+    for line in lines:
+        s = strip_comment(line).strip()
+        if not s:
+            continue
+        has_content = True
+        if ":" in s and scalar(s.split(":", 1)[0]) == "name":
+            has_name = True
+    if not has_content:
+        errors.append("theme.yaml 为空")
+        return
+    if not has_name:
+        errors.append("theme.yaml 缺少 name:")
+
+
+def check_keymap(data, errors):
+    before = len(errors)
+    lines = read_lines(data, "keys.yaml", errors)
+    if len(errors) > before:
+        return
+    if not any(strip_comment(line).strip() for line in lines):
+        errors.append("keys.yaml 为空")
+
+
+def check_phrase(data, errors):
+    count, bad_lines = 0, 0
+    for n, line in enumerate(read_lines(data, "phrases.tsv", errors), 1):
+        if not line or line.startswith("#"):
+            continue
+        parts = line.split("\t")
+        if len(parts) != 2 or not parts[0] or not parts[1]:
+            bad_lines += 1
+            if bad_lines <= 5:
+                errors.append(f"phrases.tsv 第 {n} 行：应为「短语<Tab>编码」")
+            continue
+        code = parts[1]
+        if not re.fullmatch(r"[a-z]+", code):
+            bad_lines += 1
+            if bad_lines <= 5:
+                errors.append(f"phrases.tsv 第 {n} 行：编码应为小写英文字母，现在是 {code}")
+            continue
+        count += 1
+    if bad_lines > 5:
+        errors.append(f"phrases.tsv 另有 {bad_lines - 5} 行格式不对")
+    if count == 0:
+        errors.append("phrases.tsv 没有有效词条")
+
+
+def strip_lua_comments_and_strings(text):
+    out = []
+    i, n = 0, len(text)
+    while i < n:
+        c = text[i]
+        if c == "-" and i + 1 < n and text[i + 1] == "-":
+            j = i + 2
+            if j < n and text[j] == "[":
+                k = j + 1
+                while k < n and text[k] == "=":
+                    k += 1
+                if k < n and text[k] == "[":
+                    eq = k - (j + 1)
+                    i = k + 1
+                    while i < n:
+                        if text[i] == "]":
+                            m = i + 1
+                            while m < n and m - (i + 1) < eq and text[m] == "=":
+                                m += 1
+                            if m - (i + 1) == eq and m < n and text[m] == "]":
+                                i = m + 1
+                                break
+                        i += 1
+                    out.append(" ")
+                    continue
+            i += 2
+            while i < n and text[i] != "\n":
+                i += 1
+            out.append(" ")
+        elif c == "[":
+            k = i + 1
+            while k < n and text[k] == "=":
+                k += 1
+            if k < n and text[k] == "[":
+                eq = k - (i + 1)
+                i = k + 1
+                while i < n:
+                    if text[i] == "]":
+                        m = i + 1
+                        while m < n and m - (i + 1) < eq and text[m] == "=":
+                            m += 1
+                        if m - (i + 1) == eq and m < n and text[m] == "]":
+                            i = m + 1
+                            break
+                    i += 1
+                out.append(" ")
+                continue
+            out.append(c)
+            i += 1
+        elif c in "\"'":
+            q = c
+            i += 1
+            while i < n:
+                if text[i] == "\\":
+                    i += 2
+                elif text[i] == q:
+                    i += 1
+                    break
+                else:
+                    i += 1
+            out.append(" ")
+        else:
+            out.append(c)
+            i += 1
+    return "".join(out)
+
+
+def check_hook(data, errors):
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        errors.append("hook.lua 不是 UTF-8")
+        return
+    if text.startswith("\ufeff"):
+        text = text[1:]
+    stripped = strip_lua_comments_and_strings(text)
+    if not stripped.strip():
+        errors.append("hook.lua 为空")
+        return
+    banned = [
+        ("os.", r"(?<![A-Za-z0-9_])os\s*\."),
+        ("io.", r"(?<![A-Za-z0-9_])io\s*\."),
+        ("package.", r"(?<![A-Za-z0-9_])package\s*\."),
+        ("require(", r"(?<![A-Za-z0-9_])require\s*\("),
+        ("dofile(", r"(?<![A-Za-z0-9_])dofile\s*\("),
+        ("loadfile(", r"(?<![A-Za-z0-9_])loadfile\s*\("),
+        ("debug.", r"(?<![A-Za-z0-9_])debug\s*\."),
+    ]
+    for label, pat in banned:
+        if re.search(pat, stripped):
+            errors.append(f"hook.lua 禁止使用沙盒外全局符号：{label}")
+
+
 def check_files(files, m, errors):
     """files: {文件名: 字节}（不含 manifest.yaml）。"""
     listed = m.get("files")
     if not isinstance(listed, dict):
         errors.append("files 应是「文件名: SHA-256」的映射")
         return
+    ptype = m.get("type")
     for name, data in files.items():
-        if Path(name).suffix.lower() in FORBIDDEN:
+        if Path(name).suffix.lower() in FORBIDDEN and not (ptype == "hook" and name == "hook.lua"):
             errors.append(f"{name}：插件只能带数据，不能带脚本或可执行文件")
         elif name not in listed:
             errors.append(f"{name} 不在 manifest 的 files 里")
@@ -407,6 +564,14 @@ def check(files, manifest_text, syllables=None, base=None, folder_name=None):
         check_table(m, files[need], errors, warnings)
     elif ptype == "dict":
         check_dict(files[need], syllables, errors, warnings)
+    elif ptype == "theme":
+        check_theme(files[need], errors)
+    elif ptype == "keymap":
+        check_keymap(files[need], errors)
+    elif ptype == "phrase":
+        check_phrase(files[need], errors)
+    elif ptype == "hook":
+        check_hook(files[need], errors)
     return m, errors, warnings
 
 

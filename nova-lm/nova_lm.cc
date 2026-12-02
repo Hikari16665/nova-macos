@@ -1489,6 +1489,9 @@ class NovaLmFilter : public rime::Filter {
     // 不标橙也不自动弹备选，避免候选框每字一闪一收（仍由 GPT-2 选首选，Tab/↓ 可手动换字）。
     auto *ctx = engine_->context();
     const bool sp_abbrev = ctx && !ctx->get_option("quanpin") && ctx->get_option("sp_abbrev");
+    const string overview_mode = ctx ? ctx->get_property("nova_overview_mode") : "";
+    const bool overview_off = overview_mode == "off";
+    const bool overview_focus_only = overview_mode == "focus_only";
     auto orange = [&](const Block &b) {
       return !b.chosen && !b.aux && !(sp_abbrev && b.abbr && &b == &blocks.back()) && b.conf < tau_;
     };
@@ -1535,7 +1538,8 @@ class NovaLmFilter : public rime::Filter {
           string alt = split(blk.fields[k], '\x1f')[0];
           if ((!skip_lm_alt || blk.alt.empty() || alt != encode(blk.alt)) && alt != own) alts.push_back(blk.fields[k]);
         }
-      if (any_aux || alts.empty() || labels + (int)alts.size() > kLabels) alts.clear();
+      if (overview_off || overview_focus_only || any_aux || alts.empty() || labels + (int)alts.size() > kLabels)
+        alts.clear();
       labels += (int)alts.size();
       if (!alts.empty()) kept += 'o';
       if (orange(blk)) kept += 'u';

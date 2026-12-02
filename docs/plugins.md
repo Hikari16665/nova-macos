@@ -4,12 +4,12 @@
 
 | 版本 | 插件类型 |
 |---|---|
-| 1.0.5.5 | 双拼方案、辅助码、形码方案（`table`）、词库（`dict`） |
+| 1.0.5.5 | 双拼方案、辅助码、形码方案（`table`）、词库（`dict`）、主题（`theme`）、键位映射（`keymap`）、短语（`phrase`）、Lua 钩子（`hook`） |
 | 1.0.6 | 第三方模型 |
 
 ## 原则
 
-1. **插件只是数据。** 插件里只有码表、模型文件和一份 `manifest.yaml`，不能带 Lua、脚本或可执行文件。导入时发现这类文件就拒绝。
+1. **数据插件只是数据，钩子插件受严格沙盒限制。** 除 `hook` 外的插件里只有码表、配置、模型文件和一份 `manifest.yaml`，不能带 Lua、脚本或可执行文件，导入时发现就拒绝。`hook` 插件只能带 `hook.lua`，运行在严格限制指令数（每次调用上限 25,000 条指令）且无 OS / IO 访问权限的 Lua 沙盒中，导入时静态扫描禁止引用危险全局符号。
 2. **内置方案也是插件。** 现有的 5 种打法、3 种辅助码，以及从万象继承的方案，都按同一格式打包进 app，和用户导入的走同一套代码。以后加方案不用改代码。
 3. **两个平台同一格式。** 同一个插件文件夹在 macOS 和 Windows 上都能导入。
 4. **第三方模型由用户自担风险。** Nova 不限制模型的大小和速度。导入时提示风险，由用户决定。
@@ -27,7 +27,7 @@
 
 ```yaml
 id: shouda              # 小写字母、数字、- 和 _，全局唯一
-type: shuangpin         # shuangpin | aux | model
+type: shuangpin         # shuangpin | aux | table | dict | theme | keymap | phrase | hook | model
 name: 首道双拼           # 设置里显示的名字
 version: 1.0.0
 author: 某某
@@ -101,6 +101,26 @@ keymap:                  # 可选：画键位图用（issue #31）。不写时�
 **从万象继承的方案：** 汉心、虎码、五笔、首右、首右+、万象。
 
 **全拼也能用辅助码。** 设置的帮助页单独写一节，例子用全拼（`niRE`、`` ni`re `` 都是「你」）。
+
+## 主题插件（`type: theme`）
+
+- 必须包含 `theme.yaml`：非空 UTF-8 YAML 文件，且包含 `name:` 字段。
+
+## 键位映射插件（`type: keymap`）
+
+- 必须包含 `keys.yaml`：非空 UTF-8 YAML 文件。
+
+## 短语插件（`type: phrase`）
+
+- 必须包含 `phrases.tsv`：UTF-8 文本，每行 `<短语>\t<小写 ASCII 编码>`（空行和 `#` 开头注释行忽略），至少 1 条有效记录。
+
+## Lua 钩子插件（`type: hook`）
+
+- 必须包含 `hook.lua`：UTF-8 Lua 文件，返回一个包含可选回调（`on_key`、`on_translate`、`on_filter`、`on_commit`）的表。
+- **沙盒与静态扫描规则：**
+  - 运行时在 `nova_hooks.lua` 的严格沙盒中执行：仅暴露安全标准库子集与只读 `nova` 表（`id`、`dir`、`read_file`），无 OS / IO 访问权限，且每次调用受 25,000 条指令上限保护，超时或报错即禁用。
+  - 导入校验时对 `hook.lua` 做静态扫描，若在注释与字符串之外引用了禁止的全局符号（`os.`、`io.`、`package.`、`debug.`、`require(`、`dofile(`、`loadfile(`），直接拒绝导入。
+  - 插件内仍禁止包含除 `hook.lua` 之外的 `.lua` 或其他脚本/可执行文件。
 
 ## 模型插件（`type: model`，1.0.6）
 

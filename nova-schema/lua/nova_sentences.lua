@@ -975,8 +975,11 @@ end
 -- 末尾没打完的块最优先：用户这会儿就在打它。双拼简拼（sp_abbrev）末尾单声母每打一个字都会出现，
 -- 不在这里自动弹备选，免得候选框每敲一字一闪一收（需要换字按 Tab/↓）。
 local function pick_overview(env, blocks, tokens, offsets, partial)
+    local context = env.engine and env.engine.context
+    local mode = context and context:get_property("nova_overview_mode") or ""
+    if mode == "off" then return end
     local labels = 0
-    if partial and #blocks > 0 then
+    if mode ~= "focus_only" and partial and #blocks > 0 then
         local block = blocks[#blocks]
         if block.last == #tokens and not block.overview then
             local alts = alternatives(env, tokens, offsets, block)
@@ -1005,7 +1008,7 @@ local function pick_overview(env, blocks, tokens, offsets, partial)
             aux_labels = aux_labels + #alts
         end
     end
-    if aux_labels > 0 then return end
+    if aux_labels > 0 or mode == "focus_only" then return end
     local uncertain = {}
     for _, block in ipairs(blocks) do
         if block.uncertain or block.corrected then

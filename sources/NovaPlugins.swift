@@ -26,7 +26,7 @@ struct NovaManifest {
 
   subscript(_ key: String) -> String? { scalars[key] }
 
-  private static func stripComment(_ line: String) -> String {
+  fileprivate static func stripComment(_ line: String) -> String {
     var out = ""
     var quote: Character?
     var previous: Character = " "
@@ -45,7 +45,7 @@ struct NovaManifest {
     return out
   }
 
-  private static func scalar(_ s: Substring) -> String {
+  fileprivate static func scalar(_ s: Substring) -> String {
     let t = s.trimmingCharacters(in: .whitespaces)
     if t.count >= 2, let f = t.first, f == t.last, f == "\"" || f == "'" {
       return String(t.dropFirst().dropLast())
@@ -192,9 +192,18 @@ struct NovaBaseChars {
 struct NovaPluginCheck {
   static let idPattern = try! NSRegularExpression(pattern: "^[a-z0-9_-]{1,64}$")
   static let filePattern = try! NSRegularExpression(pattern: "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
-  static let types = ["shuangpin", "aux", "table", "dict", "model"]
+  static let types = ["shuangpin", "aux", "table", "dict", "theme", "keymap", "phrase", "hook", "model"]
   static let required = ["id", "type", "name", "version", "author", "license", "files"]
-  static let needs = ["shuangpin": "keys.tsv", "aux": "aux.tsv", "table": "table.tsv", "dict": "words.tsv"]
+  static let needs = [
+    "shuangpin": "keys.tsv",
+    "aux": "aux.tsv",
+    "table": "table.tsv",
+    "dict": "words.tsv",
+    "theme": "theme.yaml",
+    "keymap": "keys.yaml",
+    "phrase": "phrases.tsv",
+    "hook": "hook.lua",
+  ]
   /// 插件只是数据：带这些扩展名的文件一律拒绝。
   static let forbidden: Set<String> = ["lua", "py", "pyc", "sh", "bash", "zsh", "command", "js", "mjs", "rb", "pl",
                                        "so", "dylib", "dll", "exe", "bat", "cmd", "ps1", "app", "jar", "scpt", "bin"]
@@ -244,7 +253,7 @@ struct NovaPluginCheck {
     if let folderName, !id.isEmpty, folderName != id { errors.append("文件夹名 \(folderName) 和 id \(id) 不一致") }
     let type = m["type"] ?? ""
     if !Self.types.contains(type) {
-      errors.append("type 只能是 shuangpin | aux | table | dict | model")
+      errors.append("type 只能是 shuangpin | aux | table | dict | theme | keymap | phrase | hook | model")
     } else if type == "model" {
       errors.append("模型插件要等 Nova 1.0.6")
     }
@@ -261,6 +270,10 @@ struct NovaPluginCheck {
         else if type == "aux" { checkAux(data, base) }
         else if type == "table" { checkTable(data) }
         else if type == "dict" { checkDict(data, syllables) }
+        else if type == "theme" { checkTheme(data) }
+        else if type == "keymap" { checkKeymap(data) }
+        else if type == "phrase" { checkPhrase(data) }
+        else if type == "hook" { checkHook(data) }
       } else {
         errors.append("\(type) 插件要有 \(need)")
       }
@@ -272,9 +285,10 @@ struct NovaPluginCheck {
       errors.append("files 应是「文件名: SHA-256」的映射")
       return
     }
+    let type = manifest["type"] ?? ""
     for name in files.keys.sorted() {
       let ext = (name as NSString).pathExtension.lowercased()
-      if Self.forbidden.contains(ext) {
+      if Self.forbidden.contains(ext) && !(type == "hook" && name == "hook.lua") {
         errors.append("\(name)：插件只能带数据，不能带脚本或可执行文件")
       } else if let hash = listed[name] {
         if hash.lowercased() != Self.sha256(files[name]!) { errors.append("\(name) 的 SHA-256 和 manifest 不符") }
@@ -468,6 +482,163 @@ struct NovaPluginCheck {
     if count == 0 { errors.append("words.tsv 没有有效词条") }
     if unknownSyl > 0 { warnings.append("有 \(unknownSyl) 条含非标准音节，加载时会跳过") }
   }
+
+  private mutating func checkTheme(_ data: Data) {
+    let before = errors.count
+    let lines = Self.lines(data, "theme.yaml", &errors)
+    if errors.count > before { return }
+    var hasContent = false
+    var hasName = false
+    for line in lines {
+      let s = NovaManifest.stripComment(line).trimmingCharacters(in: .whitespaces)
+      if s.isEmpty { continue }
+      hasContent = true
+      if let colon = s.firstIndex(of: ":"), NovaManifest.scalar(s[..<colon]) == "name" {
+        hasName = true
+      }
+    }
+    if !hasContent {
+      errors.append("theme.yaml 为空")
+      return
+    }
+    if !hasName { errors.append("theme.yaml 缺少 name:") }
+  }
+
+  private mutating func checkKeymap(_ data: Data) {
+    let before = errors.count
+    let lines = Self.lines(data, "keys.yaml", &errors)
+    if errors.count > before { return }
+    if !lines.contains(where: { !NovaManifest.stripComment($0).trimmingCharacters(in: .whitespaces).isEmpty }) {
+      errors.append("keys.yaml 为空")
+    }
+  }
+
+  private mutating func checkPhrase(_ data: Data) {
+    var count = 0
+    var badLines = 0
+    for (index, line) in Self.lines(data, "phrases.tsv", &errors).enumerated() where !line.isEmpty && !line.hasPrefix("#") {
+      let n = index + 1
+      let parts = line.components(separatedBy: "\t")
+      guard parts.count == 2, !parts[0].isEmpty, !parts[1].isEmpty else {
+        badLines += 1
+        if badLines <= 5 { errors.append("phrases.tsv 第 \(n) 行：应为「短语<Tab>编码」") }
+        continue
+      }
+      let code = parts[1]
+      if !code.utf8.allSatisfy({ $0 >= 0x61 && $0 <= 0x7a }) {
+        badLines += 1
+        if badLines <= 5 { errors.append("phrases.tsv 第 \(n) 行：编码应为小写英文字母，现在是 \(code)") }
+        continue
+      }
+      count += 1
+    }
+    if badLines > 5 { errors.append("phrases.tsv 另有 \(badLines - 5) 行格式不对") }
+    if count == 0 { errors.append("phrases.tsv 没有有效词条") }
+  }
+
+  private static func stripLuaCommentsAndStrings(_ text: String) -> String {
+    let b = Array(text.utf8)
+    let n = b.count
+    var out = [UInt8]()
+    out.reserveCapacity(n)
+    var i = 0
+    while i < n {
+      let c = b[i]
+      if c == 0x2D, i + 1 < n, b[i + 1] == 0x2D {  // --
+        let j = i + 2
+        if j < n, b[j] == 0x5B {  // [
+          var k = j + 1
+          while k < n && b[k] == 0x3D { k += 1 }  // =
+          if k < n && b[k] == 0x5B {
+            let eq = k - (j + 1)
+            i = k + 1
+            while i < n {
+              if b[i] == 0x5D {  // ]
+                var m = i + 1
+                while m < n && m - (i + 1) < eq && b[m] == 0x3D { m += 1 }
+                if m - (i + 1) == eq && m < n && b[m] == 0x5D {
+                  i = m + 1
+                  break
+                }
+              }
+              i += 1
+            }
+            out.append(0x20)
+            continue
+          }
+        }
+        i += 2
+        while i < n && b[i] != 0x0A { i += 1 }
+        out.append(0x20)
+      } else if c == 0x5B {  // [
+        var k = i + 1
+        while k < n && b[k] == 0x3D { k += 1 }
+        if k < n && b[k] == 0x5B {
+          let eq = k - (i + 1)
+          i = k + 1
+          while i < n {
+            if b[i] == 0x5D {
+              var m = i + 1
+              while m < n && m - (i + 1) < eq && b[m] == 0x3D { m += 1 }
+              if m - (i + 1) == eq && m < n && b[m] == 0x5D {
+                i = m + 1
+                break
+              }
+            }
+            i += 1
+          }
+          out.append(0x20)
+          continue
+        }
+        out.append(c)
+        i += 1
+      } else if c == 0x22 || c == 0x27 {  // " or '
+        let q = c
+        i += 1
+        while i < n {
+          if b[i] == 0x5C {  // backslash
+            i += 2
+          } else if b[i] == q {
+            i += 1
+            break
+          } else {
+            i += 1
+          }
+        }
+        out.append(0x20)
+      } else {
+        out.append(c)
+        i += 1
+      }
+    }
+    return String(decoding: out, as: UTF8.self)
+  }
+
+  private static let bannedHookPatterns: [(String, NSRegularExpression)] = [
+    ("os.", try! NSRegularExpression(pattern: "(?<![A-Za-z0-9_])os\\s*\\.")),
+    ("io.", try! NSRegularExpression(pattern: "(?<![A-Za-z0-9_])io\\s*\\.")),
+    ("package.", try! NSRegularExpression(pattern: "(?<![A-Za-z0-9_])package\\s*\\.")),
+    ("require(", try! NSRegularExpression(pattern: "(?<![A-Za-z0-9_])require\\s*\\(")),
+    ("dofile(", try! NSRegularExpression(pattern: "(?<![A-Za-z0-9_])dofile\\s*\\(")),
+    ("loadfile(", try! NSRegularExpression(pattern: "(?<![A-Za-z0-9_])loadfile\\s*\\(")),
+    ("debug.", try! NSRegularExpression(pattern: "(?<![A-Za-z0-9_])debug\\s*\\.")),
+  ]
+
+  private mutating func checkHook(_ data: Data) {
+    guard var text = String(data: data, encoding: .utf8) else {
+      errors.append("hook.lua 不是 UTF-8")
+      return
+    }
+    if text.hasPrefix("\u{FEFF}") { text.removeFirst() }
+    let stripped = Self.stripLuaCommentsAndStrings(text)
+    if stripped.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+      errors.append("hook.lua 为空")
+      return
+    }
+    for (label, re) in Self.bannedHookPatterns where Self.matches(re, stripped) {
+      errors.append("hook.lua 禁止使用沙盒外全局符号：\(label)")
+    }
+  }
 }
 
 // MARK: - SHA-256
@@ -511,6 +682,10 @@ struct NovaPlugin: Identifiable, Hashable {
     case "aux": return "辅助码"
     case "table": return "形码方案"
     case "dict": return "词库"
+    case "theme": return "主题"
+    case "keymap": return "键位映射"
+    case "phrase": return "短语"
+    case "hook": return "Lua 钩子"
     default: return type
     }
   }

@@ -54,6 +54,8 @@ engine:
   processors:
     # 单字组词：不吃键，只看按键和上屏，判断连着上屏的两个单字中间有没有断开。要在最前面，每个键都看得到。
     - lua_processor@*nova_pairs
+    # 沙盒化钩子插件（type: hook）：无启用插件时直接跳过。
+    - lua_processor@*nova_hooks*processor
     - ascii_composer
     # 形码整句插件（type: table，如五笔 86）：只在 nova_layout_type == "table" 时接管。
     - lua_processor@*nova_table*keys
@@ -87,6 +89,7 @@ engine:
     - lua_translator@*nova_phrases
     # 中英混输：整串是一个英文词时出这个词，见 lua/nova_english.lua。
     - lua_translator@*nova_english_tr
+    - lua_translator@*nova_hooks*translator
   filters:
     - lua_filter@*nova_sentences
     # 用 GPT-2 决定哪些块标橙、第一备选是什么，见 nova-lm/nova_lm.cc。插件或模型缺失时原样放行。
@@ -97,6 +100,7 @@ engine:
     - lua_filter@*nova_pairs_filter
     # 开关 last_alts（默认关）：没有焦点时最后一个词的备选总列出来，数字键直接选它。要在上面几个之后，见 lua/nova_last_alts.lua。
     - lua_filter@*nova_last_alts
+    - lua_filter@*nova_hooks*filter
     - uniquifier
     # 全拼、别家双拼时把候选的 preedit 换回打的字母（nova-windows#9），要在最后。
     - lua_filter@*nova_raw_preedit
