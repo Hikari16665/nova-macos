@@ -29,6 +29,18 @@ for name, list in pairs(PRESETS) do
     PRESET_SET[name] = set
 end
 
+local BINDING_ACTIONS = {
+    letter = true,
+    syllable = true,
+    focus = true,
+    resize = true,
+    toggle_ascii = true,
+    toggle_punct = true,
+    toggle_full_shape = true,
+    page = true,
+    select_char = true,
+}
+
 local DEFAULT = {
     letter = { plain = true },
     syllable = { alt = true, ctrl = true },
@@ -39,8 +51,8 @@ local DEFAULT = {
 local KEY_CODES = {
     left = LEFT, right = RIGHT, up = UP, down = DOWN,
     home = HOME, ["end"] = END,
-    page_up = PAGE_UP, pageup = PAGE_UP,
-    page_down = PAGE_DOWN, pagedown = PAGE_DOWN,
+    page_up = PAGE_UP, pageup = PAGE_UP, pgup = PAGE_UP,
+    page_down = PAGE_DOWN, pagedown = PAGE_DOWN, pgdn = PAGE_DOWN,
     tab = TAB, ["return"] = RETURN, enter = RETURN,
     backspace = BACKSPACE, delete = DELETE, del = DELETE,
     escape = ESCAPE, esc = ESCAPE, space = SPACE,
@@ -158,7 +170,7 @@ local function load_keys_yaml(path)
                     local sig = parse_key_spec(k)
                     local act, step_str = v:match("^([%w_]+):([+-]?%d+)$")
                     if not act then act = v:match("^([%w_]+)$") end
-                    if sig and act and PRESETS[act] then
+                    if sig and act and BINDING_ACTIONS[act] then
                         plugin_bindings[sig] = {
                             action = act,
                             step = step_str and tonumber(step_str) or 1,

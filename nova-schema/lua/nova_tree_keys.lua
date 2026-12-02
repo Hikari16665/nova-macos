@@ -832,9 +832,21 @@ local function func(key, env)
     if not env.enabled or key:release() or key:super() then return 2 end
     local code = key.keycode
     local ctx = env.engine.context
-    if not ctx:is_composing() or ctx:get_property("nova_layout_type") == "table" then return 2 end
-    -- 光标移动、换焦点块、伸缩用哪组键由设置决定。class 是这个键所在的那组键（分没分给动作都有）。
+    -- 光标移动、换焦点块、伸缩、模式切换等用哪组键由设置决定。class 是这个键所在的那组键（分没分给动作都有）。
     local action, step, class = hotkeys.action(key, ctx)
+    if action == "toggle_ascii" then
+        ctx:set_option("ascii_mode", not ctx:get_option("ascii_mode"))
+        return 1
+    end
+    if action == "toggle_punct" then
+        ctx:set_option("ascii_punct", not ctx:get_option("ascii_punct"))
+        return 1
+    end
+    if action == "toggle_full_shape" then
+        ctx:set_option("full_shape", not ctx:get_option("full_shape"))
+        return 1
+    end
+    if not ctx:is_composing() or ctx:get_property("nova_layout_type") == "table" then return 2 end
     if key:alt() and not class then return 2 end
     -- 删词。显示普通列表时（没有树，或用户在翻页）交给 Rime 自己删高亮的候选。
     if code == DELETE and (key:ctrl() or key:shift()) then
@@ -882,6 +894,45 @@ local function func(key, env)
         set_cursor(ctx, cursor + 1, cursor + 1 <= #ctx.input and inside) ctx:refresh_non_confirmed_composition() return 1
     end
     if action == "syllable" then move_syllable(ctx, step) return 1 end
+    if action == "page" then
+        if focused then
+            turn_page(ctx, step < 0 and -1 or 1)
+            return 1
+        end
+        return 2
+    end
+    if action == "select_char" then
+        local seg = ctx.composition:back()
+        local tree = ctx:get_property("nova_tree") or ""
+        local text = nil
+        if focused and tree ~= "" and not list_open(ctx) and seg and seg.selected_index == 0 then
+            local blocks, focus = parse_tree(tree)
+            if focus and blocks[focus] then text = blocks[focus].text end
+        end
+        if not text and seg then
+            local idx = seg.selected_index or 0
+            if seg.menu:prepare(idx + 1) > idx then
+                local cand = seg.menu:get_candidate_at(idx)
+                text = cand and cand.text
+            end
+        end
+        if text and text ~= "" then
+            local ch
+            if step < 0 then
+                local next_off = utf8.offset(text, 2)
+                ch = next_off and text:sub(1, next_off - 1) or text
+            else
+                local last_off = utf8.offset(text, -1)
+                ch = last_off and text:sub(last_off) or text
+            end
+            if ch and ch ~= "" then
+                env.engine:commit_text(ch)
+                ctx:clear()
+                return 1
+            end
+        end
+        return 2
+    end
     if code == HOME then set_cursor(ctx, 0, true) ctx:refresh_non_confirmed_composition() return 1 end
     if code == END then set_cursor(ctx, #ctx.input, false) ctx:refresh_non_confirmed_composition() return 1 end
     if code == REFRESH then ctx:refresh_non_confirmed_composition() return 1 end

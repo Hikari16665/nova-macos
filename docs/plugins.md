@@ -109,6 +109,17 @@ keymap:                  # 可选：画键位图用（issue #31）。不写时�
 ## 键位映射插件（`type: keymap`）
 
 - 必须包含 `keys.yaml`：非空 UTF-8 YAML 文件。
+- 支持预设覆盖（`letter`、`syllable`、`focus`、`resize`）和 `bindings:` 自定义按键绑定（`<按键>: <动作>[:<方向>]`）。
+- 支持的 `bindings` 动作：
+  - `letter`（`±1`，逐字母移动光标）
+  - `syllable`（`±1`，按音节移动光标）
+  - `focus`（`±1`，切换焦点词块）
+  - `resize`（`±1`，伸缩焦点词块）
+  - `toggle_ascii`（中/英文切换）
+  - `toggle_punct`（中/英文标点切换）
+  - `toggle_full_shape`（全/半角切换）
+  - `page`（`-1` 上一页 / `1` 下一页）
+  - `select_char`（以词定字：`-1` 首字 / `1` 末字）
 
 ## 短语插件（`type: phrase`）
 

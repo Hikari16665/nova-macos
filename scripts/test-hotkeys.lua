@@ -5,8 +5,11 @@ local hotkeys = require("nova_hotkeys")
 
 local LEFT, RIGHT = 0xff51, 0xff53
 local TAB, ISO_LEFT_TAB = 0xff09, 0xfe20
+local SPACE = 0x20
+local MINUS, EQUAL = 0x2d, 0x3d
 local BRACKET_LEFT, BRACKET_RIGHT = 0x5b, 0x5d
 local COMMA, PERIOD = 0x2c, 0x2e
+local PAGE_UP, PAGE_DOWN = 0xff55, 0xff56
 
 local function make_key(code, mods)
     mods = mods or {}
@@ -129,6 +132,32 @@ bindings:
     ctx:set_property("nova_plugins_gen", "4")
     check_action(make_key(string.byte("j"), { ctrl = true }), ctx, nil, nil, nil, "cleared removes ctrl+j")
     check_action(make_key(BRACKET_LEFT), ctx, "resize", -1, "brackets", "cleared restores [")
+
+    -- 5. Mode switching, paging, and first/last character commit bindings
+    write_file(p1_dir .. "keys.yaml", [[
+bindings:
+  ctrl+space: toggle_ascii
+  ctrl+.: toggle_punct
+  shift+space: toggle_full_shape
+  minus: page:-1
+  equal: page:1
+  bracketleft: select_char:-1
+  bracketright: select_char:1
+  pgup: page:-1
+  pgdn: page:1
+]])
+    ctx:set_property("nova_keymap_dirs", p1_dir .. "\n")
+    ctx:set_property("nova_plugins_gen", "5")
+
+    check_action(make_key(SPACE, { ctrl = true }), ctx, "toggle_ascii", 1, "custom", "binding ctrl+space")
+    check_action(make_key(PERIOD, { ctrl = true }), ctx, "toggle_punct", 1, "custom", "binding ctrl+.")
+    check_action(make_key(SPACE, { shift = true }), ctx, "toggle_full_shape", 1, "custom", "binding shift+space")
+    check_action(make_key(MINUS), ctx, "page", -1, "custom", "binding minus page:-1")
+    check_action(make_key(EQUAL), ctx, "page", 1, "custom", "binding equal page:1")
+    check_action(make_key(BRACKET_LEFT), ctx, "select_char", -1, "brackets", "binding bracketleft select_char:-1")
+    check_action(make_key(BRACKET_RIGHT), ctx, "select_char", 1, "brackets", "binding bracketright select_char:1")
+    check_action(make_key(PAGE_UP), ctx, "page", -1, "custom", "binding pgup page:-1")
+    check_action(make_key(PAGE_DOWN), ctx, "page", 1, "custom", "binding pgdn page:1")
 end
 
 os.execute('rm -rf "' .. tmp_root .. '"')
