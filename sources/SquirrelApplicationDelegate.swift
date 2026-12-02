@@ -204,6 +204,8 @@ final class SquirrelApplicationDelegate: NSObject, NSApplicationDelegate, UNUser
     notifCenter.addObserver(self, selector: #selector(quitRequested(_:)),
                             name: .init("NovaSquirrelQuitNotification"),
                             object: nil, suspensionBehavior: .deliverImmediately)
+    // 使用引导（NovaGuide.app）发来的：选了打法、打开设置的某一页。
+    NovaGuideLauncher.observe()
   }
 
   @objc func quitRequested(_: Notification) {

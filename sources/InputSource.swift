@@ -152,6 +152,8 @@ final class SquirrelInstaller {
       if prefs { break }
     }
     log("login-setup done, prefs=\(inEnabledPrefs())")
+    // 选好 Nova 以后打开使用引导：新装打开全部，升级只看新功能（NovaGuideLauncher.swift）。
+    NovaGuideLauncher.afterLoginSetup(log: log)
   }
 
   // Installer.app 或命令行 installer 还在跑。
