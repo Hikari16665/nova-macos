@@ -354,6 +354,7 @@ end
 
 -- 现在用的输入方式："quanpin"、别家双拼插件的 id，或者 nil（自然码，这里不管；插件读不到时也当自然码）。
 local function layout_of(ctx)
+    if ctx:get_property("nova_layout_type") == "table" then return nil end
     if ctx:get_option("quanpin") then return "quanpin" end
     local gen = ctx:get_property("nova_plugins_gen") or ""
     -- 自然码平时不经过这里。打开双拼简拼（sp_abbrev）时按自然码插件的表走这里，单打的声母才能换成简拼码；

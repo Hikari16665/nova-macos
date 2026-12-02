@@ -192,9 +192,9 @@ struct NovaBaseChars {
 struct NovaPluginCheck {
   static let idPattern = try! NSRegularExpression(pattern: "^[a-z0-9_-]{1,64}$")
   static let filePattern = try! NSRegularExpression(pattern: "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
-  static let types = ["shuangpin", "aux", "model"]
+  static let types = ["shuangpin", "aux", "table", "model"]
   static let required = ["id", "type", "name", "version", "author", "license", "files"]
-  static let needs = ["shuangpin": "keys.tsv", "aux": "aux.tsv"]
+  static let needs = ["shuangpin": "keys.tsv", "aux": "aux.tsv", "table": "table.tsv"]
   /// 插件只是数据：带这些扩展名的文件一律拒绝。
   static let forbidden: Set<String> = ["lua", "py", "pyc", "sh", "bash", "zsh", "command", "js", "mjs", "rb", "pl",
                                        "so", "dylib", "dll", "exe", "bat", "cmd", "ps1", "app", "jar", "scpt", "bin"]
@@ -244,7 +244,7 @@ struct NovaPluginCheck {
     if let folderName, !id.isEmpty, folderName != id { errors.append("文件夹名 \(folderName) 和 id \(id) 不一致") }
     let type = m["type"] ?? ""
     if !Self.types.contains(type) {
-      errors.append("type 只能是 shuangpin | aux | model")
+      errors.append("type 只能是 shuangpin | aux | table | model")
     } else if type == "model" {
       errors.append("模型插件要等 Nova 1.0.6")
     }
@@ -257,7 +257,9 @@ struct NovaPluginCheck {
     checkFiles(files)
     if let need = Self.needs[type] {
       if let data = files[need] {
-        if type == "shuangpin" { checkShuangpin(data, syllables) } else { checkAux(data, base) }
+        if type == "shuangpin" { checkShuangpin(data, syllables) }
+        else if type == "aux" { checkAux(data, base) }
+        else if type == "table" { checkTable(data) }
       } else {
         errors.append("\(type) 插件要有 \(need)")
       }
@@ -385,6 +387,49 @@ struct NovaPluginCheck {
       .prefix(20).compactMap { Unicode.Scalar($0.key).map { String(Character($0)) } }
     if !top.isEmpty { warnings.append("缺码的常用字：\(top.joined())") }
   }
+
+  private mutating func checkTable(_ data: Data) {
+    let maxLenRaw = manifest["max_code_len"] ?? "4"
+    let maxLen: Int
+    if let v = Int(maxLenRaw), v >= 1, v <= 6 {
+      maxLen = v
+    } else {
+      errors.append("max_code_len 应为 1–6 的整数，现在是 \(maxLenRaw)")
+      maxLen = 4
+    }
+    var alphabet = manifest["alphabet"] ?? "abcdefghijklmnopqrstuvwxy"
+    if alphabet.isEmpty || !alphabet.allSatisfy({ $0 >= "a" && $0 <= "z" }) {
+      errors.append("alphabet 应为非空小写字母，现在是 \(alphabet)")
+      alphabet = "abcdefghijklmnopqrstuvwxy"
+    }
+    let alphaBytes = Set(alphabet.utf8)
+    let delimiter = manifest["delimiter"] ?? ";"
+    if delimiter.utf8.count != 1, let b = delimiter.utf8.first, b >= 33 && b <= 126 {
+      errors.append("delimiter 应为不在 alphabet 里的单个 ASCII 符号，现在是 \(delimiter)")
+    } else if let b = delimiter.utf8.first, delimiter.utf8.count != 1 || alphaBytes.contains(b) || b < 33 || b > 126 {
+      errors.append("delimiter 应为不在 alphabet 里的单个 ASCII 符号，现在是 \(delimiter)")
+    }
+    var count = 0
+    var badLines = 0
+    for (index, line) in Self.lines(data, "table.tsv", &errors).enumerated() where !line.isEmpty {
+      let n = index + 1
+      let parts = line.components(separatedBy: "\t")
+      guard parts.count == 2, !parts[0].isEmpty, !parts[1].isEmpty else {
+        badLines += 1
+        if badLines <= 5 { errors.append("table.tsv 第 \(n) 行：应为「编码<Tab>字词」") }
+        continue
+      }
+      let code = parts[0]
+      if code.utf8.count > maxLen || !code.utf8.allSatisfy({ alphaBytes.contains($0) }) {
+        badLines += 1
+        if badLines <= 5 { errors.append("table.tsv 第 \(n) 行：编码 \(code) 超出长度或字母表") }
+        continue
+      }
+      count += 1
+    }
+    if badLines > 5 { errors.append("table.tsv 另有 \(badLines - 5) 行格式不对") }
+    if count < 100 { errors.append("table.tsv 词条太少（\(count) 条，至少 100 条）") }
+  }
 }
 
 // MARK: - SHA-256
@@ -422,13 +467,20 @@ struct NovaPlugin: Identifiable, Hashable {
   var usable: Bool { problems.isEmpty }
   /// 列表里的唯一键：同 id 的内置、用户插件可能同时列出（用户的有问题时）。
   var key: String { (builtin ? "builtin/" : "user/") + id }
-  var typeName: String { type == "shuangpin" ? "双拼方案" : type == "aux" ? "辅助码" : type }
+  var typeName: String {
+    switch type {
+    case "shuangpin": return "双拼方案"
+    case "aux": return "辅助码"
+    case "table": return "形码方案"
+    default: return type
+    }
+  }
 }
 
 enum NovaPlugins {
   /// 内置插件的排列顺序；其余的（用户导入的）按名字排在后面。
   static let builtinOrder = ["zrm", "flypy", "mspy", "sogou", "abc", "shouda", "ziguang", "pyjj", "guobiao",
-                             "lantian", "daniu",
+                             "lantian", "daniu", "wubi86",
                              "aux-zrm", "aux-flypy", "aux-moqi", "aux-hanxin", "aux-tiger", "aux-wubi",
                              "aux-shouyou", "aux-shyplus", "aux-wx"]
 

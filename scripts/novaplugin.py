@@ -25,9 +25,9 @@ from pathlib import Path
 
 ID_RE = re.compile(r"^[a-z0-9_-]{1,64}$")
 FILE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
-TYPES = ("shuangpin", "aux", "model")
+TYPES = ("shuangpin", "aux", "table", "model")
 REQUIRED = ("id", "type", "name", "version", "author", "license", "files")
-NEEDS = {"shuangpin": "keys.tsv", "aux": "aux.tsv"}
+NEEDS = {"shuangpin": "keys.tsv", "aux": "aux.tsv", "table": "table.tsv"}
 # 插件只是数据：带这些扩展名的文件一律拒绝。
 FORBIDDEN = {".lua", ".py", ".pyc", ".sh", ".bash", ".zsh", ".command", ".js", ".mjs", ".rb", ".pl",
              ".so", ".dylib", ".dll", ".exe", ".bat", ".cmd", ".ps1", ".app", ".jar", ".scpt", ".bin"}
@@ -274,6 +274,45 @@ def check_aux(data, base, errors, warnings):
         warnings.append(f"缺码的常用字：{''.join(top)}")
 
 
+def check_table(m, data, errors, warnings):
+    max_len_raw = m.get("max_code_len", "4")
+    if not isinstance(max_len_raw, str) or not re.fullmatch(r"[1-6]", max_len_raw):
+        errors.append(f"max_code_len 应为 1–6 的整数，现在是 {max_len_raw}")
+        max_len = 4
+    else:
+        max_len = int(max_len_raw)
+    alphabet = m.get("alphabet", "abcdefghijklmnopqrstuvwxy")
+    if not isinstance(alphabet, str) or not alphabet or not re.fullmatch(r"[a-z]+", alphabet):
+        errors.append(f"alphabet 应为非空小写字母，现在是 {alphabet}")
+        alphabet = "abcdefghijklmnopqrstuvwxy"
+    alpha_set = set(alphabet)
+    delimiter = m.get("delimiter", ";")
+    if not isinstance(delimiter, str) or len(delimiter) != 1 or delimiter in alpha_set or ord(delimiter) < 33 or ord(delimiter) > 126:
+        errors.append(f"delimiter 应为不在 alphabet 里的单个 ASCII 符号，现在是 {delimiter}")
+    count = 0
+    bad_lines = 0
+    for n, line in enumerate(read_lines(data, "table.tsv", errors), 1):
+        if not line:
+            continue
+        parts = line.split("\t")
+        if len(parts) != 2 or not parts[0] or not parts[1]:
+            bad_lines += 1
+            if bad_lines <= 5:
+                errors.append(f"table.tsv 第 {n} 行：应为「编码<Tab>字词」")
+            continue
+        code = parts[0]
+        if len(code) > max_len or any(c not in alpha_set for c in code):
+            bad_lines += 1
+            if bad_lines <= 5:
+                errors.append(f"table.tsv 第 {n} 行：编码 {code} 超出长度或字母表")
+            continue
+        count += 1
+    if bad_lines > 5:
+        errors.append(f"table.tsv 另有 {bad_lines - 5} 行格式不对")
+    if count < 100:
+        errors.append(f"table.tsv 词条太少（{count} 条，至少 100 条）")
+
+
 def check_files(files, m, errors):
     """files: {文件名: 字节}（不含 manifest.yaml）。"""
     listed = m.get("files")
@@ -325,6 +364,8 @@ def check(files, manifest_text, syllables=None, base=None, folder_name=None):
         check_shuangpin(m, files[need], syllables, errors, warnings)
     elif ptype == "aux":
         check_aux(files[need], base, errors, warnings)
+    elif ptype == "table":
+        check_table(m, files[need], errors, warnings)
     return m, errors, warnings
 
 

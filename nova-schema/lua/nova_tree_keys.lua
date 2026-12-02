@@ -832,7 +832,7 @@ local function func(key, env)
     if not env.enabled or key:release() or key:super() then return 2 end
     local code = key.keycode
     local ctx = env.engine.context
-    if not ctx:is_composing() then return 2 end
+    if not ctx:is_composing() or ctx:get_property("nova_layout_type") == "table" then return 2 end
     -- 光标移动、换焦点块、伸缩用哪组键由设置决定。class 是这个键所在的那组键（分没分给动作都有）。
     local action, step, class = hotkeys.action(key, ctx)
     if key:alt() and not class then return 2 end

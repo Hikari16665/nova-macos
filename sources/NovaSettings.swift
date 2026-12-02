@@ -34,6 +34,8 @@ enum NovaOptions {
     let classic = ["zrm", "flypy", "mspy", "sogou"]
     let at = (list.lastIndex { classic.contains($0.id) }).map { $0 + 1 } ?? list.count
     list.insert(quanpin, at: at)
+    list += NovaPluginStore.shared.choices("table", current: current)
+      .map { (id: $0.id, name: $0.name, hint: $0.description) }
     return list
   }
 
@@ -64,7 +66,11 @@ enum NovaOptions {
   static var layout: String {
     get {
       let id = storedLayout
-      if id == "zrm" || id == quanpin.id || NovaPluginStore.shared.plugin(id, type: "shuangpin") != nil { return id }
+      if id == "zrm" || id == quanpin.id
+          || NovaPluginStore.shared.plugin(id, type: "shuangpin") != nil
+          || NovaPluginStore.shared.plugin(id, type: "table") != nil {
+        return id
+      }
       return "zrm"
     }
     set {
@@ -154,8 +160,12 @@ enum NovaOptions {
   // nova_plugins_gen 变了说明插件导入、删除过，lua 重读表。
   static var properties: [(String, String)] {
     let current = layout
-    let dir = NovaPluginStore.shared.plugin(current, type: "shuangpin").map { $0.url.path + "/" } ?? ""
-    return [("nova_layout", current), ("nova_layout_dir", current == "zrm" || current == quanpin.id ? "" : dir),
+    let tablePlugin = NovaPluginStore.shared.plugin(current, type: "table")
+    let spPlugin = NovaPluginStore.shared.plugin(current, type: "shuangpin")
+    let dir = (tablePlugin ?? spPlugin).map { $0.url.path + "/" } ?? ""
+    let layoutType = tablePlugin != nil ? "table" : ""
+    return [("nova_layout", current), ("nova_layout_type", layoutType),
+            ("nova_layout_dir", current == "zrm" || current == quanpin.id ? "" : dir),
             ("nova_plugins_gen", String(NovaPluginStore.generation))]
   }
 }

@@ -53,7 +53,7 @@ final class NovaPluginStore: ObservableObject {
   /// 正在用的插件：打法或辅助码选的就是它（换辅助码编译中时，要换成的那个也算）。
   func inUse(_ plugin: NovaPlugin) -> Bool {
     switch plugin.type {
-    case "shuangpin": return NovaOptions.layout == plugin.id
+    case "shuangpin", "table": return NovaOptions.layout == plugin.id
     case "aux": return NovaAux.scheme == plugin.id || (NovaAuxBuilder.shared.running && NovaAuxBuilder.shared.target == plugin.id)
     default: return false
     }
@@ -120,7 +120,8 @@ final class NovaPluginStore: ObservableObject {
     if !plugins.contains(where: { $0.builtin && $0.id == plugin.id }) { Self.switches.forget(plugin.id) }
     changed()
     // 正在用的被删了：有同 id 的内置插件就回到内置的，没有就回到自然码。
-    if plugin.type == "shuangpin" && NovaOptions.storedLayout == plugin.id && self.plugin(plugin.id, type: "shuangpin") == nil {
+    if (plugin.type == "shuangpin" || plugin.type == "table")
+        && NovaOptions.storedLayout == plugin.id && self.plugin(plugin.id, type: plugin.type) == nil {
       NovaOptions.layout = "zrm"
     }
     if plugin.type == "aux" && NovaAux.scheme == plugin.id {
@@ -189,7 +190,7 @@ final class NovaPluginsPane: NovaSettingsPane, NSTableViewDataSource, NSTableVie
   override func build() {
     stack.spacing = 10
     stack.addArrangedSubview(NovaUI.wrapping(
-      "插件只含码表数据（双拼方案、辅助码），不带程序。打开的插件出现在「输入方式」里。导入的插件放在设置文件夹的 plugins 里，和内置的同名时用导入的。",
+      "插件只含码表数据（双拼方案、形码方案、辅助码），不带程序。打开的插件出现在「输入方式」里。导入的插件放在设置文件夹的 plugins 里，和内置的同名时用导入的。",
       width: NovaUI.contentWidth))
 
     let column = NSTableColumn(identifier: .init("plugin"))
@@ -256,8 +257,9 @@ final class NovaPluginsPane: NovaSettingsPane, NSTableViewDataSource, NSTableVie
     var rows = [Row]()
     let groups: [(String, [NovaPlugin])] = [
       ("双拼方案", plugins.filter { $0.type == "shuangpin" }),
+      ("形码方案", plugins.filter { $0.type == "table" }),
       ("辅助码", plugins.filter { $0.type == "aux" }),
-      ("其他", plugins.filter { $0.type != "shuangpin" && $0.type != "aux" })
+      ("其他", plugins.filter { $0.type != "shuangpin" && $0.type != "table" && $0.type != "aux" })
     ]
     for (title, items) in groups where !items.isEmpty || title != "其他" {
       rows.append(.header(title))

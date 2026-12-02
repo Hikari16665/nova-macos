@@ -530,6 +530,88 @@ class NovaLmFilter : public rime::Filter {
       std::lock_guard<std::mutex> lock(g_mutex);
       prepare(*m);
     }
+    // 形码整句插件（type: table，如五笔 86）：直接用已加载的 GPT-2 对 beam 出的前几条整句重排，
+    // 复用同一份权重、CPU 后端和上文 KV 缓存，并按胜出句更新 nova_tree（改过的块标紫 c）。
+    if (ctx->get_property("nova_layout_type") == "table") {
+      auto head = rime::New<rime::FifoTranslation>();
+      vector<rime::an<rime::Candidate>> taken;
+      vector<u32string> sentences;
+      for (int i = 0; !translation->exhausted() && i < sentences_; i++) {
+        auto cand = translation->Peek();
+        if (!cand || cand->type() != "nova_table") break;
+        taken.push_back(cand);
+        sentences.push_back(decode(cand->text()));
+        translation->Next();
+      }
+      shown_top_.clear();
+      shown_orange_.clear();
+      if (taken.size() > 1) {
+        std::lock_guard<std::mutex> lock(g_mutex);
+        prepare(*m);
+        auto add_all = [&] {
+          for (const auto &s : sentences)
+            for (size_t k = 0; k < s.size(); k++)
+              if (node(*m, s.substr(0, k)) < 0) return false;
+          return true;
+        };
+        bool ok = add_all();
+        if (!ok) {
+          m->lm.truncate((int)context_.size());
+          reset_tree();
+          ok = add_all();
+        }
+        if (ok) {
+          m->lm.flush();
+          struct Ranked { size_t idx; double sc; };
+          vector<Ranked> ranked;
+          ranked.reserve(taken.size());
+          for (size_t i = 0; i < taken.size(); i++) {
+            float lp = score(*m, sentences[i]);
+            double norm = sentences[i].empty() ? 0.0 : (double)lp / (double)sentences[i].size();
+            ranked.push_back({i, norm - 0.12 * (double)i});
+          }
+          std::stable_sort(ranked.begin(), ranked.end(), [](const Ranked &a, const Ranked &b) { return a.sc > b.sc; });
+          size_t best = ranked[0].idx;
+          if (best != 0) {
+            vector<rime::an<rime::Candidate>> reordered;
+            reordered.reserve(taken.size());
+            for (const auto &r : ranked) reordered.push_back(taken[r.idx]);
+            taken.swap(reordered);
+            string tree = ctx->get_property("nova_tree");
+            string words_prop = ctx->get_property("nova_table_words");
+            vector<string> cand_lines = split(words_prop, '\n');
+            if (!tree.empty() && best < cand_lines.size()) {
+              vector<string> base_words = split(cand_lines[0], '\t');
+              vector<string> win_words = split(cand_lines[best], '\t');
+              vector<string> tlines = split(tree, '\n');
+              if (tlines.size() == win_words.size() && base_words.size() == win_words.size()) {
+                std::ostringstream os;
+                for (size_t i = 0; i < tlines.size(); i++) {
+                  if (i) os << '\n';
+                  vector<string> f = split(tlines[i], '\t');
+                  if (f.size() >= 5) {
+                    f[4] = win_words[i] + "\x1f";
+                    if (win_words[i] != base_words[i] && f[0].find('c') == string::npos && f[0].find('1') != 0) {
+                      size_t a = f[0].find('a');
+                      f[0].insert(a == string::npos ? f[0].size() : a, 1, 'c');
+                    }
+                  }
+                  for (size_t k = 0; k < f.size(); k++) os << (k ? "\t" : "") << f[k];
+                }
+                ctx->set_property("nova_tree", os.str());
+              }
+            }
+          }
+          shown_top_ = sentences[best];
+        }
+      } else if (!taken.empty()) {
+        shown_top_ = sentences[0];
+      }
+      for (const auto &cand : taken) head->Append(cand);
+      rime::an<rime::Translation> merged = head + translation;
+      return merged ? merged : translation;
+    }
+
     // Take the first candidate and the whole sentences after it; nova_sentences writes the tree
     // while yielding the first one.
     auto head = rime::New<rime::FifoTranslation>();

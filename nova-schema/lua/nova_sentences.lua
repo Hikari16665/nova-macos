@@ -1517,6 +1517,10 @@ end
 
 local function func(input, env)
     local context = env.engine.context
+    if context:get_property("nova_layout_type") == "table" then
+        for cand in input:iter() do yield(cand) end
+        return
+    end
     local composition = context.composition
     local seg = not composition:empty() and composition:back() or nil
     -- 全拼补全打开时，才把末尾没打完的音节算进树。nova_qp_pend 由 nova_quanpin 写，

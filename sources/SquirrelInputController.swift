@@ -393,8 +393,8 @@ final class SquirrelInputController: IMKInputController {
     let guide = NSMenuItem(title: "使用引导", action: #selector(openGuide), keyEquivalent: "")
     guide.target = self
     menu.addItem(guide)
-    // 只在用双拼时出现：全拼没有键位图。
-    if NovaOptions.layout != NovaOptions.quanpin.id {
+    // 只在用双拼时出现：全拼和形码方案没有双拼键位图。
+    if NovaPluginStore.shared.plugin(NovaOptions.layout, type: "shuangpin") != nil {
       let keymap = NSMenuItem(title: "双拼键位图", action: #selector(openKeymap), keyEquivalent: "")
       keymap.target = self
       menu.addItem(keymap)

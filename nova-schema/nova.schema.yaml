@@ -55,6 +55,8 @@ engine:
     # 单字组词：不吃键，只看按键和上屏，判断连着上屏的两个单字中间有没有断开。要在最前面，每个键都看得到。
     - lua_processor@*nova_pairs
     - ascii_composer
+    # 形码整句插件（type: table，如五笔 86）：只在 nova_layout_type == "table" 时接管。
+    - lua_processor@*nova_table*keys
     # 输入中按小键盘的键换成主键盘同一个键，要在 nova_raw_keys 之前（小键盘 . 也要能打网址）。
     - lua_processor@*nova_keypad
     # 全拼、别家双拼打成邮箱、网址，或没有候选时按标点，上屏打的字母而不是内部编码，要在 recognizer 之前。
@@ -72,12 +74,14 @@ engine:
     - express_editor
   segmentors:
     - ascii_segmentor
+    - lua_segmentor@*nova_table*seg
     - matcher
     - abc_segmentor
     - punct_segmentor
     - fallback_segmentor
   translators:
     - punct_translator
+    - lua_translator@*nova_table
     - script_translator
     # 日期时间（orq、osj、oxq）、符号表（ofh、osx）和自定义短语（用户目录下的 nova_phrases.txt）。
     - lua_translator@*nova_phrases
