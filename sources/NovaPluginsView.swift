@@ -188,7 +188,7 @@ final class NovaPluginsPane: NovaSettingsPane, NSTableViewDataSource, NSTableVie
   private var selected: NovaPlugin? { store.plugins.first { $0.key == selectedKey } }
 
   override func build() {
-    stack.spacing = 10
+    stack.spacing = 12
     stack.addArrangedSubview(NovaUI.wrapping(
       "插件只含码表数据（双拼方案、形码方案、辅助码），不带程序。打开的插件出现在「输入方式」里。导入的插件放在设置文件夹的 plugins 里，和内置的同名时用导入的。",
       width: NovaUI.contentWidth))
@@ -200,6 +200,9 @@ final class NovaPluginsPane: NovaSettingsPane, NSTableViewDataSource, NSTableVie
     table.usesAutomaticRowHeights = true
     table.floatsGroupRows = false
     table.style = .inset
+    table.intercellSpacing = NSSize(width: 0, height: 2)
+    table.gridStyleMask = .solidHorizontalGridLineMask
+    table.gridColor = .separatorColor.withAlphaComponent(0.35)
     table.columnAutoresizingStyle = .uniformColumnAutoresizingStyle
     table.dataSource = self
     table.delegate = self
@@ -209,7 +212,7 @@ final class NovaPluginsPane: NovaSettingsPane, NSTableViewDataSource, NSTableVie
     list.autohidesScrollers = true
     list.borderType = .bezelBorder
     stack.addFullWidth(list)
-    list.heightAnchor.constraint(equalToConstant: 300).isActive = true
+    list.heightAnchor.constraint(equalToConstant: 400).isActive = true
 
     spinner.style = .spinning
     spinner.controlSize = .small
@@ -328,9 +331,9 @@ final class NovaPluginsPane: NovaSettingsPane, NSTableViewDataSource, NSTableVie
       label.translatesAutoresizingMaskIntoConstraints = false
       cell.addSubview(label)
       NSLayoutConstraint.activate([
-        label.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 2),
-        label.topAnchor.constraint(equalTo: cell.topAnchor, constant: 6),
-        label.bottomAnchor.constraint(equalTo: cell.bottomAnchor, constant: -2)
+        label.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 6),
+        label.topAnchor.constraint(equalTo: cell.topAnchor, constant: 12),
+        label.bottomAnchor.constraint(equalTo: cell.bottomAnchor, constant: -4)
       ])
       return cell
     case .plugin(let plugin):
@@ -357,6 +360,7 @@ final class NovaPluginsPane: NovaSettingsPane, NSTableViewDataSource, NSTableVie
     lines += plugin.problems.map { NovaUI.wrapping($0, width: Self.textWidth, font: small, color: .systemRed) }
 
     let toggle = NSSwitch()
+    toggle.controlSize = .small
     toggle.state = inUse || store.isEnabled(plugin) ? .on : .off
     toggle.isEnabled = !inUse && plugin.usable
     toggle.onAction { [weak self] control in
@@ -364,15 +368,15 @@ final class NovaPluginsPane: NovaSettingsPane, NSTableViewDataSource, NSTableVie
       // 正在用的关不掉：setEnabled 返回 false 时按实际状态重画。
       if !(self?.store.setEnabled(plugin, on) ?? false) { self?.scheduleRefresh() }
     }
-    let row = NovaUI.hstack([NovaUI.vstack(lines, spacing: 2), NovaUI.spacer(), toggle], spacing: 10, alignment: .top)
+    let row = NovaUI.hstack([NovaUI.vstack(lines, spacing: 3), NovaUI.spacer(), toggle], spacing: 14, alignment: .centerY)
     row.translatesAutoresizingMaskIntoConstraints = false
     let cell = NSTableCellView()
     cell.addSubview(row)
     NSLayoutConstraint.activate([
-      row.topAnchor.constraint(equalTo: cell.topAnchor, constant: 4),
-      row.bottomAnchor.constraint(equalTo: cell.bottomAnchor, constant: -4),
-      row.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 2),
-      row.trailingAnchor.constraint(equalTo: cell.trailingAnchor, constant: -4)
+      row.topAnchor.constraint(equalTo: cell.topAnchor, constant: 8),
+      row.bottomAnchor.constraint(equalTo: cell.bottomAnchor, constant: -8),
+      row.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 6),
+      row.trailingAnchor.constraint(equalTo: cell.trailingAnchor, constant: -8)
     ])
     return cell
   }
