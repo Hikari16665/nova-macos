@@ -836,7 +836,10 @@ end
 -- 把 units 换成新单元，按双拼的改动设 ctx.input。raw_cursor 是新的拼音光标（nil 表示末尾、没有焦点）。
 local function apply(env, ctx, units, raw_cursor)
     local raw = concat(units, "raw")
-    if env.special[raw] then units = { { raw = raw, code = raw, kind = "x" } } end
+    -- 搜狗、微软等双拼以 o 当零声母（oj 是 an、oh 是 ang），大牛以 o 当 zh，小鹤 oz 是 ou：
+    -- o 加一个字母是当前打法的合法音节时按音节出字，不抢成单字母符号表（符号用 /j 或完整类别名）。
+    local valid_o_syl = #raw == 2 and #units == 1 and units[1].kind == "s"
+    if env.special[raw] and not valid_o_syl then units = { { raw = raw, code = raw, kind = "x" } } end
     if raw == "" then
         env.units, env.code = {}, ""
         ctx:clear()
