@@ -197,10 +197,10 @@ final class NovaSettingsWindow: NSObject, NSWindowDelegate {
     window.setFrame(frame, display: true, animate: window.isVisible)
   }
 
-  func windowWillClose(_ notification: Notification) {
-    // 第一次打开时没选就关掉，也算选了默认的自然码，不再每次弹。
-    if !NovaOptions.layoutChosen { NovaOptions.layout = NovaOptions.layout }
-  }
+  // 第一次打开时没选就关掉，不算选过：以前这里会把默认的自然码记成「已选」，
+  // 习惯全拼的用户直接关掉窗口后就一直在用双拼，打 nihao 出「你哈」还不知道为什么。
+  // 现在关掉不记，Nova 下次启动（重新登录、重新加载）后第一次切过来会再问一次；同一次运行里不重复弹。
+  func windowWillClose(_ notification: Notification) {}
 }
 
 struct NovaSettingsView: View {
