@@ -19,6 +19,8 @@ import AppKit
 enum NovaGuideLauncher {
   static let bundleID = "im.nova.inputmethod.NovaSquirrel.Guide"
   static let lastVersionKey = "NovaGuideLastVersion"
+  /// --login-setup 开始的时间。之后两分钟里引导随时会打开，第一次切到 Nova 时不弹选打法的设置窗口。
+  static let openingKey = "NovaGuideOpening"
   static let setLayout = Notification.Name("NovaSquirrelGuideSetLayout")
   static let showSettings = Notification.Name("NovaSquirrelGuideShowSettings")
   static let contextChanged = Notification.Name("NovaSquirrelGuideContextChanged")
@@ -30,9 +32,26 @@ enum NovaGuideLauncher {
   static var isInstalled: Bool { FileManager.default.isExecutableFile(atPath: executable.path) }
   static var isRunning: Bool { !NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).isEmpty }
 
-  // 最近一次打开时的模式。设置变了重写 context 时沿用。
+  // 打开时的模式。只有 open()、afterLoginSetup 设；设置变了重写 context 时沿用文件里原来的
+  // （引导可能是 --login-setup 那个进程打开的，输入法进程里这两个值是默认的）。
   private static var mode = "full"
   private static var since: String?
+
+  /// 引导开着，或者 --login-setup 刚开始、引导马上要打开：这时不弹选打法的设置窗口（引导的第一步就是选打法）。
+  static var guideOwnsFirstRun: Bool {
+    if let start = UserDefaults.standard.object(forKey: openingKey) as? Date, Date().timeIntervalSince(start) < 120 {
+      return true
+    }
+    return isRunning
+  }
+
+  /// 沿用 context 文件里现有的模式。
+  private static func keepModeFromFile() {
+    guard let data = try? Data(contentsOf: contextURL),
+          let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
+    if let fileMode = json["mode"] as? String { mode = fileMode }
+    since = json["since"] as? String
+  }
 
   // MARK: context
 
@@ -168,7 +187,9 @@ enum NovaGuideLauncher {
     let local = NotificationCenter.default
     for name in [NovaOptions.changed, NovaPluginStore.didChange, NovaAux.changed] {
       local.addObserver(forName: name, object: nil, queue: .main) { _ in
-        guard isRunning, writeContext() else { return }
+        guard isRunning else { return }
+        keepModeFromFile()
+        guard writeContext() else { return }
         postContextChanged()
       }
     }

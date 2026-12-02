@@ -239,8 +239,9 @@ final class SquirrelInputController: IMKInputController {
     preedit = ""
     resetLMContext()
     // 第一次切到 Nova：打开设置面板先选输入方式。
-    // 在使用引导里打字时不弹：引导的第一步就是选打法（NovaGuideLauncher.swift）。
-    if !NovaOptions.layoutChosen && !Self.welcomeShown && client?.bundleIdentifier() != NovaGuideLauncher.bundleID {
+    // 引导开着或马上要打开时不弹：引导的第一步就是选打法（NovaGuideLauncher.swift）。
+    if !NovaOptions.layoutChosen && !Self.welcomeShown && client?.bundleIdentifier() != NovaGuideLauncher.bundleID
+        && !NovaGuideLauncher.guideOwnsFirstRun {
       Self.welcomeShown = true
       DispatchQueue.main.async { NovaSettingsWindow.shared.show() }
     }

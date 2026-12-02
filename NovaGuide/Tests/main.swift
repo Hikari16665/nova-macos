@@ -58,6 +58,32 @@ for id in shuangpin {
   }
 }
 
+// 打错的例子（音节*键）在每种打法下都必须真的是错的：换掉的两个键不能正好是别的音节，否则面板不出橙色。
+let typoRe = try! NSRegularExpression(pattern: "\\{keys:([^}]+)\\}")
+var typos = Set<String>()
+for step in doc.steps {
+  for text in step.body + (step.tasks ?? []).map(\.text) + [step.example?.keys ?? ""] {
+    for m in typoRe.matches(in: text, range: NSRange(text.startIndex..., in: text)) {
+      for token in text[Range(m.range(at: 1), in: text)!].split(separator: " ") where token.contains("*") {
+        typos.insert(String(token))
+      }
+    }
+  }
+}
+equal(typos.sorted(), ["hen*j", "qi*o"], "文案里打错的例子")
+for id in shuangpin {
+  let codes = Set((try! String(contentsOf: plugins.appendingPathComponent("\(id)/keys.tsv"), encoding: .utf8))
+    .split(whereSeparator: \.isNewline).compactMap { $0.split(separator: "\t").first.map(String.init) })
+  for typo in typos where typo == "qi*o" {
+    let pair = layoutKeys(id).keys(typo)!
+    expect(!codes.contains(pair), "\(id)：\(typo) 打成 \(pair)，正好是别的音节，不会标橙")
+  }
+  for typo in typos {
+    expect(layoutKeys(id).keys(typo) != layoutKeys(id).keys(String(typo.split(separator: "*")[0])),
+           "\(id)：\(typo) 和正确的键一样，等于没打错")
+  }
+}
+
 // MARK: 文案
 
 let defaults = doc.hotkeyDefaults
@@ -90,6 +116,35 @@ let aux = GuideAux(name: "小鹤形码", tsv: "你\tri,rn\n好\tnz\n诗\tyt\n", 
 equal(aux.codes, ["你": "ri", "诗": "yt"], "aux.tsv")
 equal(text("flypy", aux: aux).plain("{keys:shi}{aux:诗}"), "uiYT", "小鹤双拼 + 小鹤形码")
 equal(GuideText.auxChars(in: doc), ["你", "诗"], "文案里用到的辅助码字")
+
+// Nova 传来的设置文件（docs/onboarding.md 的格式）：小鹤双拼、小鹤形码、改过的快捷键、中英混输关着。
+do {
+  let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("guide-test-\(getpid())")
+  try! FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+  defer { try? FileManager.default.removeItem(at: tmp) }
+  try! "你\tri,rn\n诗\tyt\n".write(to: tmp.appendingPathComponent("aux.tsv"), atomically: true, encoding: .utf8)
+  let fixture = try! String(contentsOf: root.appendingPathComponent("NovaGuide/Tests/context.json"), encoding: .utf8)
+    .replacingOccurrences(of: "@PLUGINS@", with: plugins.path).replacingOccurrences(of: "@TMP@", with: tmp.path)
+  let file = tmp.appendingPathComponent("context.json")
+  try! fixture.write(to: file, atomically: true, encoding: .utf8)
+  let context = try? GuideContext.load(file)
+  expect(context != nil, "设置文件读得了")
+  if let context {
+    let t = GuideText.make(doc, context)
+    equal(t.layoutName, "小鹤双拼", "当前打法")
+    equal(t.plain("{keys:jin tian tian qi hen hao}"), "jbtmtmqihfhc", "按小鹤换算")
+    equal(t.plain("{keys:shi}{aux:诗}|{hotkey:focus.next}|{hotkey:resize.next}|{auxname}"), "uiYT|⌥→|.|小鹤形码",
+          "辅助码表、快捷键都按设置文件")
+    equal(context.mode, "whatsnew", "模式")
+    equal(context.since, "1.0.5.4", "从哪个版本起算新功能")
+    let p = GuideProgress(doc: doc, text: t, options: context.options)
+    expect(!p.applies(doc.steps.first { $0.id == "english" }!.tasks![1]), "中英混输关着：不要求打 github")
+  }
+  // 码表路径不对时按全拼显示，不崩。
+  var broken = context!
+  broken.layouts = broken.layouts.map { var l = $0; l.keys = "/nonexistent/keys.tsv"; return l }
+  equal(GuideText.make(doc, broken).plain("{keys:ni hao}"), "nihao", "码表读不了时按全拼")
+}
 
 // MARK: 练习判断
 

@@ -281,6 +281,14 @@ struct GuideText {
   let hotkeys: [String: String]
   let layoutName: String
 
+  /// 按 Nova 传来的设置：当前打法的码表、辅助码表、快捷键。码表读不了时按全拼显示。
+  static func make(_ doc: GuideDoc, _ context: GuideContext) -> GuideText {
+    let layout = context.currentLayout
+    let keys = GuideKeys.load(layout?.keys) ?? GuideKeys.quanpin
+    return GuideText(doc: doc, keys: keys, aux: GuideAux.load(context.aux, doc: doc), hotkeys: context.hotkeys,
+                     layoutName: layout?.name ?? context.layout)
+  }
+
   /// 用户为某个动作（focus.next）选的那个键。
   func hotkey(_ ref: String) -> GuideKey? {
     let parts = ref.split(separator: ".").map(String.init)

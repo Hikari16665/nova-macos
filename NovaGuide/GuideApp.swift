@@ -125,12 +125,7 @@ final class GuideModel: ObservableObject {
 
   static var ownVersion: String { Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0" }
 
-  static func makeText(_ doc: GuideDoc, _ context: GuideContext) -> GuideText {
-    let layout = context.currentLayout
-    let keys = GuideKeys.load(layout?.keys) ?? GuideKeys.quanpin
-    return GuideText(doc: doc, keys: keys, aux: GuideAux.load(context.aux, doc: doc), hotkeys: context.hotkeys,
-                     layoutName: layout?.name ?? context.layout)
-  }
+  static func makeText(_ doc: GuideDoc, _ context: GuideContext) -> GuideText { GuideText.make(doc, context) }
 
   var step: GuideStep { steps[index] }
 

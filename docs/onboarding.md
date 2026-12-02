@@ -138,7 +138,8 @@
 - **判断做没做完不要权限。** 练习框是 `NSTextView` 的子类（`NovaGuide/PracticeTextView.swift`）：输入法上屏调 `insertText`，这里接住当作上屏；组字时调 `setMarkedText`（Nova 默认是全角空格占位），只用来判断「正在组字」。按键用 app 自己的本地事件监视器看，事件先经过它再交给输入法，所以 Nova 吃掉的 Tab、`[`、数字也看得到。不用辅助功能权限，不联网。
 - 「导出日志」调 `Squirrel --export-logs`；「打开 GitHub issues」只是让浏览器打开地址。
 - 装完的流程：postinstall 放的一次性 LaunchAgent 在下次登录时跑 `Squirrel --login-setup`，选中 Nova 以后调 `NovaGuide --check …`，再用 `open` 打开引导。
-- 在引导里打字时，Nova 不弹「先选输入方式」的设置窗口（引导的第一步就是选打法）。
+- 引导开着、或者 `--login-setup` 开始后两分钟内（`NovaGuideOpening`），Nova 不弹「先选输入方式」的设置窗口（引导的第一步就是选打法）。
+- 设置变了重写 context 时沿用文件里原来的 `mode`、`since`：引导是 `--login-setup` 那个进程打开的，输入法进程不知道当时的模式。从菜单再打开「使用引导」会换成全部。
 - 开发：`NovaGuide --render all <目录> [--demo] [--plugins … --layout flypy --hotkeys focus=alt]` 不显示窗口，把每一步画成 PNG；`--demo` 照输入法的调用往练习框送字。单元测试：`scripts/test-guide.sh`。
 
 ## Windows 实现要点
