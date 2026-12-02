@@ -26,6 +26,7 @@
 - [定制](#定制)
 - [测试结果](#测试结果)
 - [从源码构建](#从源码构建)
+- [交流群](#交流群)
 - [限制](#限制)
 - [致谢](#致谢)
 
@@ -284,6 +285,12 @@ scripts/package-nova.sh              # 打 .pkg；设了 NOVA_NOTARY_PROFILE 时
 
 - **模型**：GPT-2 模型和字表不进 git，发布在 [nova-model](https://github.com/nova-ime/nova-model/releases)。
 - **安装位置**：Nova 必须装在 `/Library/Input Methods`。装在 `~/Library/Input Methods` 的话，通知中心、锁屏这类系统界面拿到键盘焦点时会把输入法换成 ABC，而且不会换回来。
+
+## 交流群
+
+QQ 群「星语输入法交流群1」，群号 **1130358110**。用法交流、方案和插件分享都可以在群里聊；bug 和功能建议请提到 issues，方便跟进。
+
+<img src="https://raw.githubusercontent.com/nova-ime/.github/main/profile/qq-group.png" width="220" alt="星语输入法交流群1 二维码，群号 1130358110">
 
 ## 反馈问题
 
