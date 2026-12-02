@@ -56,6 +56,7 @@ cmake -S "$R" -B "$R/build" \
 cmake --build "$R/build" --target rime -j "$(sysctl -n hw.ncpu)"
 
 cp -L "$R/build/lib/librime.1.dylib" lib/librime.1.dylib
-# 查构建目录里的那份：直接读 lib/librime.1.dylib 时 lipo 会被系统杀掉（SIGKILL，原因未明；同一文件复制出去就正常）。
-xcrun lipo -archs "$R/build/lib/librime.1.dylib"
+# 拷出来的 dylib 签名是坏的，加载或读它的进程（lipo、评测工具）会被系统 SIGKILL。补一个临时签名；发布时 build-nova.sh 再用 Developer ID 签 app 里的那份。
+codesign -s - -f lib/librime.1.dylib
+xcrun lipo -archs lib/librime.1.dylib
 echo "LIBRIME_OK"
