@@ -478,12 +478,15 @@ local function segment(text, prev, after_abbr, fuzzy, partial, at_start)
     for last, entry in pairs(best[n]) do
         if not top or entry[1] > top then top, top_last, top_part = entry[1], last, nil end
     end
+    local clean_end = top_last and top_last ~= "" and best[n][top_last][5] == "s" and best[n][top_last][6] == nil
     for i = math.max(0, n - T.maxl + 1), n - 1 do
         local part = text:sub(i + 1)
         local lp = T.lp[part]
         -- 没打完的部分本身是音节时，只按完整音节和前一个音节一起算（上面 best[n] 已经算过）。
         -- 按前缀总频率算会偏向后面还有字母：enen 会切成 e + nen(g)，打不出「嗯嗯」。
-        if lp and not T.code[part] then
+        -- 已经能以完整音节收尾时，不让单字母待定尾巴（n/g/r）把它拆散：
+        -- 否则 yigen / lianggen / suoyin / namen 会因为 yi+ge、suo+yi 词频太高被拆成 yi+ge+n，打不出「一根」「索引」。
+        if lp and not T.code[part] and not (clean_end and #part == 1) then
             for last, entry in pairs(best[i]) do
                 if not top or entry[1] + lp > top then top, top_i, top_last, top_part = entry[1] + lp, i, last, part end
             end

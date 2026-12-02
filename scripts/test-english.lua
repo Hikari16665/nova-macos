@@ -53,6 +53,10 @@ for raw, text in pairs { woyongpythonxiedaima = "我用python写代码", zhegepr
     wodeiphone = "我的iphone", laidaoletokyo = "来到了tokyo", mingtiankaimeeting = "明天开meeting",
     zhegeqwerty = "这个qwerty", zhegegguf = "这个gguf", woyongvllm = "我用vllm", zhegepytorch = "这个pytorch" } do run(raw, text) end
 run("make", nil, false, "0")
+run("yigen")
+run("lianggen")
+run("suoyin")
+run("namen")
 run("meeting", "meeting", false, "0\n0\n0")
 run("python", nil, false, "1\tuser-chosen")
 -- 日期（#40 osj：recognizer 先处理 j 时 nova_qp_raw 仍是 os，seg 同时带 abc 和 date 标签）和符号表（osx）不被英文抢首位。
