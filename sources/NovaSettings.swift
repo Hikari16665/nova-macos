@@ -175,10 +175,26 @@ final class NovaSettingsWindow: NSObject, NSWindowDelegate {
       window.level = .floating
       self.window = window
     }
-    window?.contentView = NSHostingView(rootView: NovaSettingsView(tab: tab))
+    let host = NSHostingView(rootView: NovaSettingsView(tab: tab))
+    // 窗口大小由 fit(pageHeight:) 管，不让 SwiftUI 按内容去改窗口的最小/最大尺寸。
+    host.sizingOptions = []
+    window?.contentView = host
     window?.center()
     NSApp.activate(ignoringOtherApps: true)
     window?.makeKeyAndOrderFront(nil)
+  }
+
+  /// 按当前页的内容高度调整窗口：顶边不动，最高到屏幕可用高度（再留点边），超出的在页内滚动。
+  func fit(pageHeight: CGFloat) {
+    guard let window, pageHeight > 0 else { return }
+    let screen = (window.screen ?? NSScreen.main)?.visibleFrame.height ?? 800
+    let height = min(max(NovaSettingsView.headerHeight + ceil(pageHeight), 260), min(760, screen - 60))
+    let target = window.frameRect(forContentRect: NSRect(x: 0, y: 0, width: 600, height: height))
+    guard abs(target.height - window.frame.height) >= 1 else { return }
+    var frame = window.frame
+    frame.origin.y += frame.height - target.height
+    frame.size = target.size
+    window.setFrame(frame, display: true, animate: window.isVisible)
   }
 
   func windowWillClose(_ notification: Notification) {
@@ -195,33 +211,61 @@ struct NovaSettingsView: View {
     (.layout, "输入方式"), (.options, "选项"), (.appearance, "外观"), (.plugins, "插件"),
     (.help, "使用说明"), (.advanced, "高级"), (.about, "关于")]
 
+  /// 顶部页签栏（含分隔线）的高度，窗口按「页签栏 + 当前页内容」定高。
+  static let headerHeight: CGFloat = 49
+  /// 「插件」页的列表自己滚动，这一页用固定高度。
+  static let pluginsHeight: CGFloat = 500
+
   // 不用 TabView：macOS 26 起它把页签画进工具栏，页签一多就收进右上角的「»」菜单，
   // 用户看不到有哪些页。改成固定在顶部的分段控件，七个页签始终全部显示。
+  // 窗口高度跟着当前页的内容走（NovaSettingsWindow.fit），太长时页内滚动；
+  // 页签栏不在滚动区里，切页时位置不变。以前窗口固定 600×560，内容比窗口高时会把页签栏顶上去。
   var body: some View {
-    VStack(spacing: 12) {
+    VStack(spacing: 0) {
       Picker("", selection: $tab) {
         ForEach(Self.titles, id: \.0) { item in Text(item.1).tag(item.0) }
       }
       .pickerStyle(.segmented)
       .labelsHidden()
       .fixedSize()
+      .frame(maxWidth: .infinity)
+      .frame(height: Self.headerHeight - 1)
       Divider()
-      Group {
-        switch tab {
-        case .layout: LayoutTab(tab: $tab)
-        case .options: OptionsTab()
-        case .appearance: NovaAppearanceTab()
-        case .plugins: NovaPluginsTab()
-        case .help: HelpTab()
-        case .advanced: AdvancedTab()
-        case .about: AboutTab()
+      if tab == .plugins {
+        page.padding(16).frame(height: Self.pluginsHeight, alignment: .top)
+      } else {
+        ScrollView {
+          page.padding(16)
+            .frame(maxWidth: .infinity, alignment: .topLeading)
+            .background(GeometryReader { Color.clear.preference(key: PageHeightKey.self, value: $0.size.height) })
         }
       }
-      .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
-    .padding(16)
-    .frame(width: 600, height: 560)
+    .frame(width: 600)
+    .frame(maxHeight: .infinity, alignment: .top)
+    .onPreferenceChange(PageHeightKey.self) { height in
+      if tab != .plugins { NovaSettingsWindow.shared.fit(pageHeight: height) }
+    }
+    .onChange(of: tab) { if $0 == .plugins { NovaSettingsWindow.shared.fit(pageHeight: Self.pluginsHeight) } }
+    .onAppear { if tab == .plugins { NovaSettingsWindow.shared.fit(pageHeight: Self.pluginsHeight) } }
   }
+
+  @ViewBuilder private var page: some View {
+    switch tab {
+    case .layout: LayoutTab(tab: $tab)
+    case .options: OptionsTab()
+    case .appearance: NovaAppearanceTab()
+    case .plugins: NovaPluginsTab()
+    case .help: HelpTab()
+    case .advanced: AdvancedTab()
+    case .about: AboutTab()
+    }
+  }
+}
+
+private struct PageHeightKey: PreferenceKey {
+  static var defaultValue: CGFloat = 0
+  static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
 }
 
 // 输入方式：打法（开着的双拼插件和全拼）、辅助码（开着的辅助码插件），更多方案在「插件」页打开。
@@ -326,7 +370,6 @@ private struct OptionsTab: View {
   @State private var values = Dictionary(uniqueKeysWithValues: NovaOptions.toggles.map { ($0.id, NovaOptions.toggle($0.id)) })
 
   var body: some View {
-    ScrollView {
       VStack(alignment: .leading, spacing: 12) {
         ForEach(NovaOptions.toggles.indices, id: \.self) { index in
           if NovaOptions.isFuzzy(NovaOptions.toggles[index].id)
@@ -350,7 +393,6 @@ private struct OptionsTab: View {
       }
       .frame(maxWidth: .infinity, alignment: .leading)
       .padding(8)
-    }
   }
 }
 
@@ -474,7 +516,6 @@ private struct HelpTab: View {
   ]
 
   var body: some View {
-    ScrollView {
       VStack(alignment: .leading, spacing: 16) {
         // 使用引导：一步步带着打一遍（NovaGuideLauncher.swift）。
         HStack {
@@ -495,7 +536,6 @@ private struct HelpTab: View {
       }
       .frame(maxWidth: .infinity, alignment: .leading)
       .padding(8)
-    }
   }
 }
 
@@ -571,7 +611,6 @@ private struct AboutTab: View {
   @State private var copied = false
 
   var body: some View {
-    ScrollView {
       VStack(alignment: .leading, spacing: 14) {
         HStack(alignment: .center, spacing: 12) {
           Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 48, height: 48)
@@ -619,7 +658,6 @@ private struct AboutTab: View {
       }
       .frame(maxWidth: .infinity, alignment: .leading)
       .padding(8)
-    }
   }
 
   private func row(_ item: (name: String, url: String, note: String)) -> some View {
