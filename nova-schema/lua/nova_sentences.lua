@@ -972,11 +972,11 @@ local function measure_block(env, block, tokens)
 end
 
 -- 编号不够时，让最不确定的块先拿到，每块要么全有要么没有：橙的先，窗口不一致多的先，然后是紫的。
--- 末尾没打完的块最优先：用户这会儿就在打它。双拼简拼（sp_abbrev）末尾单打的声母（lV）也一样：l 有了、来、啦。
+-- 末尾没打完的块最优先：用户这会儿就在打它。双拼简拼（sp_abbrev）末尾单声母每打一个字都会出现，
+-- 不在这里自动弹备选，免得候选框每敲一字一闪一收（需要换字按 Tab/↓）。
 local function pick_overview(env, blocks, tokens, offsets, partial)
     local labels = 0
-    local abbrev_tail = env.abbrev_tail and #tokens > 0 and tokens[#tokens]:sub(2, 2) == WILDCARD
-    if (partial or abbrev_tail) and #blocks > 0 then
+    if partial and #blocks > 0 then
         local block = blocks[#blocks]
         if block.last == #tokens and not block.overview then
             local alts = alternatives(env, tokens, offsets, block)
@@ -1565,8 +1565,6 @@ local function func(input, env)
     -- 全拼补全打开时，才把末尾没打完的音节算进树。nova_qp_pend 由 nova_quanpin 写，
     -- 带上输入长度防止上一次输入的标记残留：`码长:输入长度:原始前缀`。
     local is_quanpin = context:get_option("quanpin")
-    -- 双拼简拼（sp_abbrev，默认关）：末尾单打的声母由 nova_quanpin 换成简拼码，这里给它的块列备选，见 pick_overview。
-    env.abbrev_tail = not is_quanpin and context:get_option("sp_abbrev")
     -- 全拼补全默认关闭；打开后末尾没打完的音节才算进树。
     local partial_enabled = is_quanpin and context:get_option("quanpin_partial")
     local pend_len

@@ -1485,7 +1485,13 @@ class NovaLmFilter : public rime::Filter {
     for (int i = 0; i < (int)blocks.size(); i++) order.push_back(i);
     // Blocks narrowed by an aux code keep nova_sentences' list and all the labels: the user is
     // choosing there right now, so no orange and no alternatives elsewhere.
-    auto orange = [&](const Block &b) { return !b.chosen && !b.aux && b.conf < tau_; };
+    // 双拼简拼（sp_abbrev）下每敲一字的第 1 键都会在末尾产生单声母 abbr 块，
+    // 不标橙也不自动弹备选，避免候选框每字一闪一收（仍由 GPT-2 选首选，Tab/↓ 可手动换字）。
+    auto *ctx = engine_->context();
+    const bool sp_abbrev = ctx && !ctx->get_option("quanpin") && ctx->get_option("sp_abbrev");
+    auto orange = [&](const Block &b) {
+      return !b.chosen && !b.aux && !(sp_abbrev && b.abbr && &b == &blocks.back()) && b.conf < tau_;
+    };
     bool any_aux = typo_alts;
     for (const auto &b : blocks) any_aux = any_aux || b.aux;
     std::stable_sort(order.begin(), order.end(), [&](int x, int y) {
