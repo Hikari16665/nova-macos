@@ -1209,9 +1209,12 @@ class NovaLmFilter : public rime::Filter {
     }
     if (blocks.empty() || top.size() + context_.size() + 2 > (size_t)m.lm.max_pos()) return false;
     const u32string given = top;  // the tree's text, before anything here changes it
-    // Short inputs (1-2 syllables) lack sentence context and are better served by the dictionary + userdb;
-    // still score them for orange hints, but do not override the first choice.
-    const bool can_repick = repick_ && (int)keys.size() >= repick_min_syllables_;
+    // Short inputs (1-2 syllables) with no left context are better served by the dictionary + userdb:
+    // still score them for orange hints, but do not override the first choice. With context (text committed
+    // before, not cleared by nova_lm_reset or context_timeout) GPT-2 repicks as usual: on nova-eval, the last
+    // 1/2 characters of a sentence typed after the text before them are right 94.9%/99.0% with the repick,
+    // 50.5%/90.9% without; with no context, skipping it is better (single characters 68.0% -> 73.6%).
+    const bool can_repick = repick_ && ((int)keys.size() >= repick_min_syllables_ || !history_.empty());
     // 的/地/得, see the header. `recent` are the places still open to GPT-2.
     vector<std::pair<size_t, Block *>> recent;
     if (can_repick && de_margin_ >= 0)
@@ -1495,7 +1498,7 @@ class NovaLmFilter : public rime::Filter {
   string model_file_ = "nova_lm/gpt2.gguf", charmap_file_ = "nova_lm/charmap.tsv", rare_file_ = "nova_rare.txt";
   string lexicon_file_ = "nova_lexicon.txt";  // same file nova_sentences.lua reads
   double tau_ = 0.075;
-  int sentences_ = 5, beam_ = 5, threads_ = 4, context_chars_ = 30, context_timeout_ = 60;
+  int sentences_ = 5, beam_ = 5, threads_ = 4, context_chars_ = 30, context_timeout_ = 300;
   bool drop_orange_ = true;  // nova_lm/drop_orange_context
   bool repick_ = false, repick_frozen_ = false;
   double repick_tau_ = 0.2;

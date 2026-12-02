@@ -18,11 +18,21 @@ BOOST_INC="${BOOST_INCLUDE_DIR:-$(brew --prefix)/include}"
 
 test -f "$BOOST_INC/boost/version.hpp" || { echo "找不到 boost 头文件：$BOOST_INC（brew install boost）"; exit 1; }
 
-# 补丁：没打过才打；已经打过就跳过
+# 补丁：没打过才打；已经打过就跳过。
+# 子模块里残留着旧版补丁（补丁文件更新过）时，新补丁打不上：先把 librime/src 还原成子模块原样
+# （改过的文件 checkout 回去，补丁新加的文件删掉），再打新补丁。
 if git -C "$R" apply --reverse --check "$PATCH" 2>/dev/null; then
   echo "补丁已打过"
 else
+  if ! git -C "$R" apply --check "$PATCH" 2>/dev/null; then
+    echo "补丁打不上（librime/src 里可能残留旧版补丁），还原 librime/src："
+    git -C "$R" status --short -- src | sed 's/^/  /'
+    git -C "$R" checkout -- src
+    git -C "$R" clean -fd -- src | sed 's/^/  /'
+    git -C "$R" apply --check "$PATCH" || { echo "还原后补丁仍打不上：$PATCH"; exit 1; }
+  fi
   git -C "$R" apply "$PATCH"
+  echo "已打补丁 $PATCH"
 fi
 
 # 官方预编译依赖
