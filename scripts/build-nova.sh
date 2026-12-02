@@ -8,6 +8,8 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 # librime 带 Nova 补丁，每次构建前确认补丁在、库是新编的（增量编译，几秒）
 scripts/build-librime.sh
+# GPT-2 插件每次都重编（几秒）。以前只拷 lib/rime-plugins 里现成的那份，nova_lm.cc 改了也没进安装包（1.0.5.5 前发现）。
+nova-lm/build.sh
 xcodebuild -project Squirrel.xcodeproj -scheme Squirrel -configuration Release \
   -derivedDataPath build-release CODE_SIGN_IDENTITY=- CODE_SIGNING_REQUIRED=NO build
 
