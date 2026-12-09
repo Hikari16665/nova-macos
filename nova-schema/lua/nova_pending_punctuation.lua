@@ -7,7 +7,7 @@ local PROPERTY = "nova_pending_prefix"
 local MARKS = { [","] = true, ["."] = true, ["?"] = true, ["!"] = true,
                 [":"] = true, [";"] = true, ["\\"] = true }
 
-local function pending_mark(key, env, ctx, prefix)
+local function pending_mark(key, env, ctx)
     if key.keycode < 0x21 or key.keycode > 0x7e or ctx:get_option("ascii_punct") then return end
     local char = string.char(key.keycode)
     if not MARKS[char] then return end
@@ -16,10 +16,6 @@ local function pending_mark(key, env, ctx, prefix)
                        ctx:get_property("nova_layout_type") == "table") then return end
     local raw = ctx:get_property("nova_qp_raw")
     if raw == "" then raw = ctx.input end
-    if (char == "." or char == ":") and raw == "" and prefix == "" then
-        local last = ctx.commit_history:back()
-        if last and (last.type == "thru" or last.type == "raw") and last.text:match("%d$") then return end
-    end
     if char == "." and raw == "www" then return end
     if char == ":" and raw:lower():match("^%a+$") then
         local lower = raw:lower()
@@ -83,8 +79,9 @@ local function func(key, env)
             return 1
         end
     end
-    if not enabled then return 2 end
-    local mark = pending_mark(key, env, ctx, prefix)
+    -- With no sentence in progress, let Rime handle standalone punctuation.
+    if not enabled or (prefix == "" and ctx.input == "") then return 2 end
+    local mark = pending_mark(key, env, ctx)
     if not mark or mark == "" or #prefix + #ctx.input >= 3072 then return 2 end
     local raw = ctx:get_property("nova_qp_raw")
     if raw == "" then raw = ctx.input end
