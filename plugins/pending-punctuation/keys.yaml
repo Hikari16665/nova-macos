@@ -1,0 +1,2 @@
+# These marks delimit clauses without becoming numbered candidates.
+pending_punctuation: true

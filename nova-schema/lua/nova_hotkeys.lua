@@ -140,6 +140,7 @@ end
 local loaded_stamp = nil
 local plugin_presets = {}
 local plugin_bindings = {}
+local pending_punctuation = false
 
 local function load_keys_yaml(path)
     local f = io.open(path, "rb")
@@ -162,6 +163,9 @@ local function load_keys_yaml(path)
                         in_bindings = true
                     else
                         in_bindings = false
+                        if k == "pending_punctuation" and v == "true" then
+                            pending_punctuation = true
+                        end
                         if PRESET_SET[k] and PRESET_SET[k][v] then
                             plugin_presets[k] = v
                         end
@@ -190,6 +194,7 @@ local function sync(ctx)
     loaded_stamp = stamp
     plugin_presets = {}
     plugin_bindings = {}
+    pending_punctuation = false
     if dirs == "" then return end
     for dir in dirs:gmatch("[^\r\n]+") do
         if dir ~= "" then
@@ -197,6 +202,11 @@ local function sync(ctx)
             load_keys_yaml(path .. "keys.yaml")
         end
     end
+end
+
+local function punctuation_pending(ctx)
+    sync(ctx)
+    return pending_punctuation
 end
 
 -- 按键属于哪组键（plain shift alt ctrl tab brackets comma），以及方向：往左/往前/让出是 -1。
@@ -251,4 +261,4 @@ local function action(key, ctx)
     return nil, step, class
 end
 
-return { action = action }
+return { action = action, pending_punctuation = punctuation_pending }

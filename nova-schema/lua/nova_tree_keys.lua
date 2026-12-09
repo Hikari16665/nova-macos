@@ -158,9 +158,10 @@ local function init(env)
     local ok, memory = pcall(Memory, env.engine, env.engine.schema, "translator")
     env.memory = ok and memory or nil
     env.commit = ctx.commit_notifier:connect(function(c)
-        local learned, err = pcall(learn_bounds, c, c:get_commit_text())
+        local text = c:get_commit_text():sub(#c:get_property("nova_pending_prefix") + 1)
+        local learned, err = pcall(learn_bounds, c, text)
         if not learned then log.error("nova_tree_keys: " .. tostring(err)) end
-        learned, err = pcall(learn_words, env, c, c:get_commit_text())
+        learned, err = pcall(learn_words, env, c, text)
         if not learned then log.error("nova_tree_keys: " .. tostring(err)) end
         clear(c)
     end)
@@ -846,7 +847,7 @@ local function func(key, env)
         ctx:set_option("full_shape", not ctx:get_option("full_shape"))
         return 1
     end
-    if not ctx:is_composing() or ctx:get_property("nova_layout_type") == "table" then return 2 end
+    if ctx.input == "" or ctx:get_property("nova_layout_type") == "table" then return 2 end
     if key:alt() and not class then return 2 end
     -- 删词。显示普通列表时（没有树，或用户在翻页）交给 Rime 自己删高亮的候选。
     if code == DELETE and (key:ctrl() or key:shift()) then

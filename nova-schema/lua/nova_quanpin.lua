@@ -1051,7 +1051,7 @@ local function func(key, env)
     local code = key.keycode
     local lower = code >= 0x61 and code <= 0x7a
     local upper = code >= 0x41 and code <= 0x5a
-    if not ctx:is_composing() then
+    if ctx.input == "" then
         if not lower then return 2 end
         env.units, env.code, env.passthrough = {}, "", false
         edit(env, ctx, 0, 0, string.char(code), true)

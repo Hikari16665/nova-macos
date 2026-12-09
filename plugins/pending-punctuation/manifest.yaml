@@ -1,0 +1,9 @@
+id: pending-punctuation
+type: keymap
+name: 标点暂存
+version: 1.0.0
+author: Nova Linux contributors
+license: GPL-3.0
+description: 标点留在预编辑，作为分句边界。按空格整句上屏。
+files:
+  keys.yaml: 694e617d73a9990321a9dfe1e50d8ece5058a491aaf745e9852557696f4cb7af

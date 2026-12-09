@@ -509,6 +509,12 @@ class NovaLmFilter : public rime::Filter {
     if (!ctx) return translation;
     auto t0 = std::chrono::steady_clock::now();
     bool history_changed = expire_history(ctx, t0, true);
+    const auto pending = ctx->get_property("nova_pending_prefix");
+    if (pending != pending_prefix_) {
+      pending_prefix_ = pending;
+      reset_transient_state();
+      history_changed = true;
+    }
     auto m = ready();
     if (!m) {
       if (log_on()) log_line("key\t" + ctx->input() + "\tmodel not ready");
@@ -528,7 +534,7 @@ class NovaLmFilter : public rime::Filter {
     }
     if (history_changed && context_chars_ > 0) {
       std::lock_guard<std::mutex> lock(g_mutex);
-      prepare(*m);
+      prepare(*m, pending);
     }
     // 形码整句插件（type: table，如五笔 86）：直接用已加载的 GPT-2 对 beam 出的前几条整句重排，
     // 复用同一份权重、CPU 后端和上文 KV 缓存，并按胜出句更新 nova_tree（改过的块标紫 c）。
@@ -547,7 +553,7 @@ class NovaLmFilter : public rime::Filter {
       shown_orange_.clear();
       if (taken.size() > 1) {
         std::lock_guard<std::mutex> lock(g_mutex);
-        prepare(*m);
+        prepare(*m, pending);
         auto add_all = [&] {
           for (const auto &s : sentences)
             for (size_t k = 0; k < s.size(); k++)
@@ -746,10 +752,11 @@ class NovaLmFilter : public rime::Filter {
   }
 
   // Put [CLS] + the last context characters in the KV cache, unless they are already there.
-  void prepare(Model &m) {
+  void prepare(Model &m, const string &pending = {}) {
+    const u32string composed = pending.empty() ? history_ : history_ + decode(pending);
     vector<int> want{m.cls};
-    size_t from = history_.size() > (size_t)context_chars_ ? history_.size() - context_chars_ : 0;
-    for (size_t i = from; i < history_.size(); i++) want.push_back(token(m, history_[i]));
+    size_t from = composed.size() > (size_t)context_chars_ ? composed.size() - context_chars_ : 0;
+    for (size_t i = from; i < composed.size(); i++) want.push_back(token(m, composed[i]));
     if (m.owner == this && want == context_) return;
     m.lm.truncate(0);
     int parent = -1;
@@ -1289,6 +1296,7 @@ class NovaLmFilter : public rime::Filter {
       top += text;
       blocks.push_back(std::move(blk));
     }
+    prepare(m, pending_prefix_);
     if (blocks.empty() || top.size() + context_.size() + 2 > (size_t)m.lm.max_pos()) return false;
     const u32string given = top;  // the tree's text, before anything here changes it
     // Short inputs (1-2 syllables) with no left context are better served by the dictionary + userdb:
@@ -1296,7 +1304,8 @@ class NovaLmFilter : public rime::Filter {
     // before, not cleared by nova_lm_reset or context_timeout) GPT-2 repicks as usual: on nova-eval, the last
     // 1/2 characters of a sentence typed after the text before them are right 94.9%/99.0% with the repick,
     // 50.5%/90.9% without; with no context, skipping it is better (single characters 68.0% -> 73.6%).
-    const bool can_repick = repick_ && ((int)keys.size() >= repick_min_syllables_ || !history_.empty());
+    const bool can_repick = repick_ && ((int)keys.size() >= repick_min_syllables_ ||
+                                     !history_.empty() || !pending_prefix_.empty());
     // 的/地/得, see the header. `recent` are the places still open to GPT-2.
     vector<std::pair<size_t, Block *>> recent;
     if (can_repick && de_margin_ >= 0)
@@ -1329,7 +1338,6 @@ class NovaLmFilter : public rime::Filter {
       if (std::find(sentences.begin(), sentences.end(), carry) == sentences.end()) sentences.push_back(carry);
     }
 
-    prepare(m);
     for (int attempt = 0;; attempt++) {
       size_t step = 0;
       while (step < keys.size() && step < beam_keys_.size() && keys[step] == beam_keys_[step] && step + 1 < beams_.size())
@@ -1609,6 +1617,7 @@ class NovaLmFilter : public rime::Filter {
   u32string history_;
   std::chrono::steady_clock::time_point last_commit_time_{};
   // The first sentence of the last key and its orange blocks (offsets into it), for the commit.
+  string pending_prefix_;
   u32string shown_top_;
   vector<std::pair<size_t, size_t>> shown_orange_;
   // The input and first sentence of the last key, and that sentence when this key kept the input.
